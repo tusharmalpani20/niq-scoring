@@ -31,8 +31,11 @@ const environmentSchema = z.object({
   FACE_SCAN_WEBHOOK_SECRET: optionalSetting(z.string().min(24)),
   ENABLE_PROVISIONAL_SCORING: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
   OPENROUTER_API_KEY: optionalSetting(z.string().min(1)),
+  OPENAI_API_KEY: optionalSetting(z.string().min(1)),
   REPORT_AI_PROVIDER_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
-  REPORT_AI_PROVIDER: z.enum(["openrouter", "codex_proxy"]).default("openrouter"),
+  REPORT_AI_PROVIDER: z.enum(["openrouter", "openai", "codex_proxy"]).default("openrouter"),
+  OPENAI_REPORT_MANAGER_MODEL: z.literal("gpt-6-luna").default("gpt-6-luna"),
+  OPENAI_REPORT_WORKER_MODEL: z.literal("gpt-6-luna").default("gpt-6-luna"),
   CODEX_PROXY_BASE_URL: z.string().url().default("http://127.0.0.1:4190"),
   CODEX_PROXY_TOKEN: optionalSetting(z.string().min(32)),
   CODEX_PROXY_MANAGER_MODEL: z.literal("gpt-6-luna").default("gpt-6-luna"),
@@ -45,6 +48,10 @@ export function parseEnvironment(values: Record<string, string | undefined>): En
   const result = environmentSchema.parse(values);
   if (result.REPORT_AI_PROVIDER_ENABLED && result.REPORT_AI_PROVIDER === "openrouter" && !result.OPENROUTER_API_KEY) {
     throw new Error("OpenRouter requires an API key when report generation is enabled");
+  }
+  if (result.REPORT_AI_PROVIDER_ENABLED && result.REPORT_AI_PROVIDER === "openai") {
+    if (result.NODE_ENV !== "development") throw new Error("Direct OpenAI report generation is restricted to development");
+    if (!result.OPENAI_API_KEY) throw new Error("OpenAI requires an API key when report generation is enabled");
   }
   if (result.REPORT_AI_PROVIDER === "codex_proxy") {
     const url = new URL(result.CODEX_PROXY_BASE_URL);

@@ -15,6 +15,7 @@ export type ProviderAttempt = {
 };
 export type ReportModelInput = {
   step: ReportStep; system: string; user: string; schema: Record<string, unknown>;
+  signal?: AbortSignal;
   beforeAttempt?: () => Promise<void>;
   onAttempt?: (attempt: ProviderAttempt) => Promise<void>;
 };
@@ -82,6 +83,8 @@ export class OpenRouterReportClient implements ReportTextProvider {
     for (let attempt = 0; attempt < 3; attempt++) {
       // Lease/trace failures are not provider failures and must not be retried.
       await input.beforeAttempt?.();
+      if (input.signal?.aborted) throw new ReportModelError("MODEL_ABORTED");
+      const timeout = AbortSignal.timeout(120_000);
       const started = performance.now();
       let measuredUsage: ModelCompletion["usage"] = { model: requestModel, provider: this.provider, generationId: null,
         promptTokens: null, completionTokens: null, reasoningTokens: null, costUsd: null, latencyMs: 0, reasoningEffort };
@@ -101,7 +104,7 @@ export class OpenRouterReportClient implements ReportTextProvider {
         const requestOptions = {
           method: "POST",
           headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
-          signal: AbortSignal.timeout(120_000),
+          signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
         };
         const response = await this.request(`${this.baseUrl}/chat/completions`, { ...requestOptions, body: JSON.stringify(requestBody) });
         const body: unknown = await response.json().catch((error: unknown) => {
@@ -146,8 +149,8 @@ export class OpenRouterReportClient implements ReportTextProvider {
         completion = { content, usage: measuredUsage };
       } catch (error) {
         measuredUsage.latencyMs = Math.round(performance.now() - started);
-        const code = error instanceof ReportModelError ? error.code
-          : error instanceof DOMException && error.name === "TimeoutError" ? "MODEL_TIMEOUT" : "MODEL_UNAVAILABLE";
+        const code = error instanceof ReportModelError ? error.code : input.signal?.aborted ? "MODEL_ABORTED"
+          : timeout.aborted || error instanceof DOMException && error.name === "TimeoutError" ? "MODEL_TIMEOUT" : "MODEL_UNAVAILABLE";
         failure = new ReportModelError(code, measuredUsage);
       }
       // Outside the inference catch: a trace/lease failure must NEVER trigger more inference.

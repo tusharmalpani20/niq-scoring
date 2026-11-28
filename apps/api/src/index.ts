@@ -1,7 +1,7 @@
 import { initializeMonitoring, captureOperationalFailure } from "./monitoring";
 import { FaceScanWorkflow } from "./face-scan-workflow";
 import { HttpCarePlixProvider } from "./careplix-provider";
-import { parseEnvironment } from "@niq-scoring/config";
+import { parseEnvironment, type Environment } from "@niq-scoring/config";
 import postgres from "postgres";
 import { PostgresAdminAuthStore } from "./admin-auth-store";
 import { createApp } from "./app";
@@ -10,8 +10,21 @@ import { createFaceScanAdapter } from "./face-scan";
 import { PostgresReportTraceStore } from "./report-trace-store";
 import { PostgresReportGenerationStore } from "./report-generation-store";
 import { PostgresReportContentJobStore } from "./report-content-job-store";
-import { OpenRouterReportClient } from "./openrouter-report-client";
+import { OpenRouterReportClient, type ReportTextProvider } from "./openrouter-report-client";
+import { OpenAIReportClient } from "./openai-report-client";
 import { CodexProxyReportClient } from "./codex-proxy-report-client";
+
+function createReportTextProvider(environment: Environment): ReportTextProvider | undefined {
+  if (!environment.REPORT_AI_PROVIDER_ENABLED) return undefined;
+  switch (environment.REPORT_AI_PROVIDER) {
+    case "openai":
+      return new OpenAIReportClient(environment.OPENAI_API_KEY!, environment.OPENAI_REPORT_MANAGER_MODEL, environment.OPENAI_REPORT_WORKER_MODEL);
+    case "codex_proxy":
+      return new CodexProxyReportClient(environment.CODEX_PROXY_BASE_URL, environment.CODEX_PROXY_TOKEN!, environment.CODEX_PROXY_MANAGER_MODEL, environment.CODEX_PROXY_WORKER_MODEL);
+    case "openrouter":
+      return new OpenRouterReportClient(environment.OPENROUTER_API_KEY!);
+  }
+}
 
 initializeMonitoring();
 const environment = parseEnvironment(Bun.env);
@@ -26,6 +39,7 @@ const workflow = environment.FACE_SCAN_ENCRYPTION_KEY && environment.CAREPLIX_AC
       provider: new HttpCarePlixProvider({ baseUrl: environment.CAREPLIX_API_BASE_URL ?? "https://disabled.invalid", apiKey: environment.CAREPLIX_API_KEY ?? "", apiSecret: environment.CAREPLIX_API_SECRET ?? "" }),
     }) : undefined;
 const reportTraceStore = new PostgresReportTraceStore(database);
+const reportTextProvider = createReportTextProvider(environment);
 let reportJobTick: (() => Promise<void>) | undefined;
 const app = createApp({
   ...(workflow ? { faceScanWorkflow: workflow } : {}),
@@ -36,11 +50,7 @@ const app = createApp({
   reportTraceStore,
   reportContentJobStore: new PostgresReportContentJobStore(database),
   onReportJobTick: tick => { reportJobTick = tick; },
-  ...(environment.REPORT_AI_PROVIDER_ENABLED
-    ? environment.REPORT_AI_PROVIDER === "codex_proxy"
-      ? { reportTextProvider: new CodexProxyReportClient(environment.CODEX_PROXY_BASE_URL, environment.CODEX_PROXY_TOKEN!, environment.CODEX_PROXY_MANAGER_MODEL, environment.CODEX_PROXY_WORKER_MODEL) }
-      : environment.OPENROUTER_API_KEY ? { reportTextProvider: new OpenRouterReportClient(environment.OPENROUTER_API_KEY) } : {}
-    : {}),
+  ...(reportTextProvider ? { reportTextProvider } : {}),
   authStore: new PostgresAdminAuthStore(database),
   ...(environment.ADMIN_BOOTSTRAP_TOKEN ? { adminBootstrapToken: environment.ADMIN_BOOTSTRAP_TOKEN } : {}),
   allowedOrigins: environment.CORS_ALLOWED_ORIGINS.split(",").map((origin) => origin.trim()),
