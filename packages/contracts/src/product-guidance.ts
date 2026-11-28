@@ -22,7 +22,6 @@ export const productNoteKindSchema = z.enum([
   "surgery_done_liss",
   "surgery_planned_liss",
   "vegetarian_liss_substitution",
-  "jain_liss_substitution",
   "custom",
 ]);
 export const productNoteMatchSchema = z.object({
@@ -41,7 +40,6 @@ export function defaultProductNoteMatch(kind: ProductNoteKind): ProductNoteMatch
     case "surgery_done_liss": return { fieldId: "cancer_surgical_status", optionId: "cancer_surgical_status_done", withinDays: 7 };
     case "surgery_planned_liss": return { fieldId: "cancer_surgical_status", optionId: "cancer_surgical_status_planned", withinDays: 7 };
     case "vegetarian_liss_substitution": return { fieldId: "diet_preference", optionId: "vegetarian" };
-    case "jain_liss_substitution": return { fieldId: "diet_preference", optionId: "jain" };
     case "custom": throw new Error("Custom product exceptions require an explicit assessment match");
   }
 }
@@ -125,8 +123,7 @@ export function defaultProductExceptionAction(kind: ProductNoteKind): ProductExc
     case "liver_nourish_once_daily": return { type: "limit", productName: "Nourish", maxQuantityPerDay: 1 };
     case "surgery_done_liss": return { type: "use_plan", stage: "surgical" };
     case "surgery_planned_liss": return { type: "delay", productName: "Liss WH", until: "planned_surgery" };
-    case "vegetarian_liss_substitution":
-    case "jain_liss_substitution": return { type: "replace", productName: "Liss WH", replacementProductName: "Invigour", matchSourceQuantity: true };
+    case "vegetarian_liss_substitution": return { type: "replace", productName: "Liss WH", replacementProductName: "Invigour", matchSourceQuantity: true };
     case "custom": return null;
   }
 }
@@ -183,24 +180,28 @@ export const productGuidanceSchema = z.object({
     enabled: z.boolean(),
     source: sourceSchema,
   }).strict()).max(100),
-  notes: z.array(z.object({
-    id: ruleIdSchema,
-    kind: productNoteKindSchema,
-    match: productNoteMatchSchema.optional(),
-    action: productExceptionActionSchema.optional(),
-    label: z.string().trim().min(1).max(200),
-    guidance: z.string().trim().max(12000),
-    sourceText: editableText,
-    enabled: z.boolean(),
-    source: sourceSchema,
-  }).strict().superRefine((note, context) => {
-    if (!note.guidance && !(note.kind === "custom" && note.action)) {
-      context.addIssue({ code: "custom", path: ["guidance"], message: "Guidance is required for legacy exceptions" });
-    }
-    if (note.kind === "custom" && !note.match) {
-      context.addIssue({ code: "custom", path: ["match"], message: "Custom exceptions require an assessment match" });
-    }
-  })).max(100),
+  // Older immutable versions may still contain the retired exception.
+  notes: z.preprocess(
+    value => Array.isArray(value) ? value.filter(row => row?.kind !== "jain_liss_substitution") : value,
+    z.array(z.object({
+      id: ruleIdSchema,
+      kind: productNoteKindSchema,
+      match: productNoteMatchSchema.optional(),
+      action: productExceptionActionSchema.optional(),
+      label: z.string().trim().min(1).max(200),
+      guidance: z.string().trim().max(12000),
+      sourceText: editableText,
+      enabled: z.boolean(),
+      source: sourceSchema,
+    }).strict().superRefine((note, context) => {
+      if (!note.guidance && !(note.kind === "custom" && note.action)) {
+        context.addIssue({ code: "custom", path: ["guidance"], message: "Guidance is required for legacy exceptions" });
+      }
+      if (note.kind === "custom" && !note.match) {
+        context.addIssue({ code: "custom", path: ["match"], message: "Custom exceptions require an assessment match" });
+      }
+    })).max(100),
+  ),
 }).strict();
 
 export type ProductGuidance = z.infer<typeof productGuidanceSchema>;

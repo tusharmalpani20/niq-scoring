@@ -38,7 +38,7 @@ describe("product workbook defaults", () => {
     expect(plans.find(plan => plan.stage === "post_treatment")?.duration).toBe("365 days or more after treatment");
     expect(new Set(notes.map(note => note.kind))).toEqual(new Set([
       "pancreatic_nourish_exclusion", "liver_nourish_once_daily", "surgery_done_liss",
-      "surgery_planned_liss", "vegetarian_liss_substitution", "jain_liss_substitution", "custom",
+      "surgery_planned_liss", "vegetarian_liss_substitution", "custom",
     ]));
     expect(notes.find(note => note.kind === "surgery_planned_liss")?.guidance)
       .toContain("only after surgery");
@@ -152,7 +152,6 @@ describe("product workbook defaults", () => {
       surgery_done_liss: "Sheet1!C26:D26",
       surgery_planned_liss: "Sheet1!C27",
       vegetarian_liss_substitution: "Sheet1!C28",
-      jain_liss_substitution: "Product exceptions / Jain diet",
       custom: "Sheet1!E24",
     });
   });
@@ -166,13 +165,22 @@ describe("product workbook defaults", () => {
     expect(notes.find(note => note.kind === "vegetarian_liss_substitution")?.action).toMatchObject({
       type: "replace", productName: "Liss WH", replacementProductName: "Es-Invigour", replacementQuantityPerDay: 2, unit: "sachet",
     });
-    expect(notes.find(note => note.kind === "jain_liss_substitution")?.enabled).toBe(false);
     expect(notes.find(note => note.id === "blood_cancer_protect_replacement")).toMatchObject({
       match: { fieldId: "cancer_type", optionId: "cancer_19" },
       action: { type: "replace", productName: "Es Fortitude Protect", replacementQuantityPerDay: 2, unit: "sachet", timesPerDay: 2 },
     });
     expect(defaultProductExceptionAction("vegetarian_liss_substitution")).toMatchObject({ matchSourceQuantity: true });
     expect(defaultProductExceptionAction("custom")).toBeNull();
+  });
+
+  test("reads older guidance while ignoring its retired Jain exception", () => {
+    const original = initialProductGuidance();
+    const vegetarian = original.notes.find(row => row.kind === "vegetarian_liss_substitution")!;
+    const retired = { ...vegetarian, id: "retired_jain", kind: "jain_liss_substitution", label: "Jain diet",
+      match: { fieldId: "diet_preference", optionId: "jain" }, enabled: true };
+    const old = { ...original, notes: [...original.notes, retired] };
+    expect(productGuidanceSchema.parse(old)).toEqual(original);
+    expect(old.notes).toContainEqual(retired);
   });
 
   test("accepts old rows and custom actions with an optional explanation", () => {

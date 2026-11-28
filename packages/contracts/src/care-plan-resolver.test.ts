@@ -310,9 +310,7 @@ describe("care plan guidance from the versioned workbooks", () => {
     expect(resolveCarePlanGuidance(rule, { ...surgery, dietPreferenceId: "non_vegetarian" }).products.notes.map(row => row.kind))
       .not.toContain("surgery_done_liss");
     expect(validateFinalAssessmentDefinition(rule)).toEqual([]);
-    const jain = notes.find(row => row.kind === "jain_liss_substitution")!;
-    jain.match = { fieldId: "diet_preference", optionId: "eggetarian" };
-    jain.enabled = true;
+    notes.push({ ...vegetarian, id: "duplicate_liss_substitution", kind: "custom" });
     expect(validateFinalAssessmentDefinition(rule).map(issue => issue.code)).toContain("DUPLICATE_PRODUCT_NOTE_MATCH");
   });
 

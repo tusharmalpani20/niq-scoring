@@ -82,7 +82,8 @@ test("the workbook's fixed vegetarian quantity is editable", async ({ page }) =>
   const state = await mockFinalConsole(page);
   await startFinalDraft(page);
   await page.getByRole("tab", { name: "Care plan rules", exact: true }).click();
-  await page.getByRole("button", { name: /Product exceptions 7/ }).click();
+  await page.getByRole("button", { name: "Product exceptions 6", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Edit Jain diet" })).toHaveCount(0);
   await page.getByRole("button", { name: "Edit Vegetarian diet" }).click();
   const editor = page.getByRole("dialog");
   const matchQuantity = editor.getByRole("checkbox", { name: "Match the replaced product's daily quantity" });
@@ -104,7 +105,7 @@ test("a new exception saves an assessment match and exact product change", async
   const state = await mockFinalConsole(page);
   await startFinalDraft(page);
   await page.getByRole("tab", { name: "Care plan rules", exact: true }).click();
-  await page.getByRole("button", { name: /Product exceptions 7/ }).click();
+  await page.getByRole("button", { name: "Product exceptions 6", exact: true }).click();
   await page.getByRole("button", { name: "Add rule" }).click();
   const editor = page.getByRole("dialog");
   await editor.getByLabel("Rule name").fill("Protect for selected cancer");

@@ -4,7 +4,7 @@
 
 The rule version stores editable guidance transcribed from:
 
-- `PRODUCT MAPPING SHEET.xlsx`, `Sheet1`: 12 product plans and six active product exceptions. The separate Jain substitution stays disabled in the reviewed defaults.
+- `PRODUCT MAPPING SHEET.xlsx`, `Sheet1`: 12 product plans and six product exceptions. NIQ ignores the retired Jain substitution when reading older rule versions.
 - `NIQ - Product & interventions sheet.ods`: five `Co-morbidities_diet_guidelines` rows and three general `Nutrition_intervention_` rows.
 - `Oncology Drug Class & Nutrition Guide (NIQ).ods`: 16 class definitions, class/cancer/treatment suggestions, 136 `Toxicity-Interventions` rows and three `Sheet1` radiotherapy rows.
 

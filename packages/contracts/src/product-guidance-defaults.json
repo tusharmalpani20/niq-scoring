@@ -601,29 +601,6 @@
       }
     },
     {
-      "id": "jain_liss_substitution",
-      "kind": "jain_liss_substitution",
-      "match": {
-        "fieldId": "diet_preference",
-        "optionId": "jain"
-      },
-      "action": {
-        "type": "replace",
-        "productName": "Liss WH",
-        "replacementProductName": "Es-Invigour",
-        "matchSourceQuantity": true
-      },
-      "label": "Jain diet",
-      "guidance": "For a Jain patient, avoid Liss WH and use Invigour instead.",
-      "sourceText": "The rule owner confirmed that Jain diet uses the same product guidance as Vegetarian diet.",
-      "enabled": false,
-      "source": {
-        "document": "Rule owner direction",
-        "location": "Product exceptions / Jain diet",
-        "note": "Product guidance confirmed by the rule owner. A replacement dose is not specified."
-      }
-    },
-    {
       "id": "blood_cancer_protect_replacement",
       "kind": "custom",
       "match": {
