@@ -5,6 +5,11 @@ import { RADIOTHERAPY_TREATMENT_ID, type CarePlanGuidance, type NutritionalStatu
 import { guidancePresentationText } from "@niq-scoring/contracts/guidance-presentation";
 import { defaultProductExceptionAction, productDurationDays, productDurationText, productPlanItems, productPlanSnapshot } from "@niq-scoring/contracts/product-guidance";
 import { ProductPlanCart } from "./ProductPlanCart";
+import { OtherSupplementsEditor } from "./OtherSupplementsEditor";
+import { CycleGuidanceEditor } from "./CycleGuidanceEditor";
+import { GlimBmiRuleEditor } from "./GlimBmiRuleEditor";
+import { CachexiaRuleEditor } from "./CachexiaRuleEditor";
+import { WeightProjectionRuleEditor } from "./WeightProjectionRuleEditor";
 import { ProductExceptionEditor, conflictingException, exceptionMatch, exceptionOptions, exceptionPreview, validateException } from "./ProductExceptionEditor";
 import { request, message } from "../api";
 import { Button } from "../components/ui/button";
@@ -15,7 +20,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../components/ui/alert-dialog";
 
 type Props = { definition: FinalAssessmentDefinition; disabled: boolean; onChange: (definition: FinalAssessmentDefinition) => void };
-type Section = "mapping" | "radiotherapy" | "plans" | "comorbidities" | "notes";
+type EntrySection = "radiotherapy" | "plans" | "comorbidities" | "notes";
+type Section = "mapping" | "cycles" | "calculations" | "supplements" | EntrySection;
 type Oncology = CarePlanGuidance["oncology"];
 type Products = CarePlanGuidance["products"];
 type Entry =
@@ -48,7 +54,7 @@ export function CarePlanGuidanceEditor({ definition, disabled, onChange }: Props
   const [original, setOriginal] = useState<Entry | null>(null);
   const [error, setError] = useState("");
   const [confirmClose, setConfirmClose] = useState(false);
-  const [deleting, setDeleting] = useState<{ kind: Exclude<Section, "mapping">; id: string } | null>(null);
+  const [deleting, setDeleting] = useState<{ kind: EntrySection; id: string } | null>(null);
   const [catalog, setCatalog] = useState<Array<{ id: string; name: string; aliases: string[] }>>([]);
   const [catalogError, setCatalogError] = useState("");
   const [catalogRetry, setCatalogRetry] = useState(0);
@@ -75,7 +81,7 @@ export function CarePlanGuidanceEditor({ definition, disabled, onChange }: Props
     : section === "notes" ? guidance.products.notes : [] : [];
   const filtered = useMemo(() => rows.filter(row => !query.trim() || JSON.stringify(row).toLowerCase().includes(query.trim().toLowerCase())), [rows, query]);
 
-  const changeRow = (kind: Exclude<Section, "mapping">, next: Row, isNew: boolean) => {
+  const changeRow = (kind: EntrySection, next: Row, isNew: boolean) => {
     if (!guidance) return;
     if (kind === "radiotherapy") {
       const item = next as Oncology["radiotherapy"][number];
@@ -91,7 +97,7 @@ export function CarePlanGuidanceEditor({ definition, disabled, onChange }: Props
       update({ ...guidance, products: { ...guidance.products, notes: isNew ? [...guidance.products.notes, item] : guidance.products.notes.map(row => row.id === item.id ? item : row) } });
     }
   };
-  const start = (kind: Exclude<Section, "mapping">, item?: Row) => {
+  const start = (kind: EntrySection, item?: Row) => {
     const newItem: Row = kind === "radiotherapy" ? { id: id(kind), treatmentTypeId: treatments.find(row => row.id !== RADIOTHERAPY_TREATMENT_ID)?.id ?? treatments[0]?.id ?? "", nutritionalStatus: "well_nourished", guidance: "", enabled: true, source }
       : kind === "plans" ? { id: id(kind), stage: "pre_conditioning", nutritionalStatus: "well_nourished", products: "", dose: "", duration: "", enabled: true, source }
       : kind === "comorbidities" ? { id: id(kind), conditionId: conditions[0]?.id ?? "", label: "", guidance: "", sourceText: "Manual entry", enabled: true, source }
@@ -157,8 +163,8 @@ export function CarePlanGuidanceEditor({ definition, disabled, onChange }: Props
     setDeleting(null);
   };
   if (!guidance) return <section className="rounded-2xl bg-card p-6 shadow-sm"><h2 className="text-lg font-medium">Care plan rules</h2><p className="mt-2 text-sm text-muted-foreground">This historical version has no care plan guidance.</p></section>;
-  const counts = { radiotherapy: guidance.oncology.radiotherapy.length, plans: guidance.products.plans.length, comorbidities: guidance.products.comorbidities.length, notes: guidance.products.notes.length };
-  const tabs: Array<[Section, string]> = [["mapping", "Risk mapping"], ["radiotherapy", "Treatment guidance"], ["plans", "Products & doses"], ["comorbidities", "Co-morbidity diet"], ["notes", "Product exceptions"]];
+  const counts = { radiotherapy: guidance.oncology.radiotherapy.length, cycles: guidance.cycleGuidance?.guides.length ?? 0, calculations: Object.values(guidance.nutritionCalculations ?? {}).filter(Boolean).length, plans: guidance.products.plans.length, supplements: guidance.otherSupplements?.entries.length ?? 0, comorbidities: guidance.products.comorbidities.length, notes: guidance.products.notes.length };
+  const tabs: Array<[Section, string]> = [["mapping", "Risk mapping"], ["radiotherapy", "Treatment guidance"], ["cycles", "Cycle-day guidance"], ["calculations", "Nutrition calculations"], ["plans", "Products & doses"], ["supplements", "Other supplements"], ["comorbidities", "Co-morbidity diet"], ["notes", "Product exceptions"]];
   const title = tabs.find(([key]) => key === section)?.[1] ?? "";
   const summary = (row: Row) => {
     if ("stage" in row) return `${stageLabels[row.stage]} · ${statusLabels[row.nutritionalStatus]}`;
@@ -196,7 +202,16 @@ export function CarePlanGuidanceEditor({ definition, disabled, onChange }: Props
       })}</fieldset>
       {guidance.riskStatusMapping.filter(item => !definition.riskCategories.some(category => category.id === item.riskCategoryId)).map(item => <div key={item.riskCategoryId} className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm"><span>Mapping for removed risk category “{item.riskCategoryId}”</span><Button type="button" variant="outline" disabled={disabled} onClick={() => update({ ...guidance, riskStatusMapping: guidance.riskStatusMapping.filter(row => row.riskCategoryId !== item.riskCategoryId) })}>Remove mapping</Button></div>)}
       {definition.riskCategories.some(category => !guidance.riskStatusMapping.some(item => item.riskCategoryId === category.id)) && <p role="status" className="text-sm text-amber-700">Choose a nutritional status for every risk category before checking this rule version.</p>}
-    </div> : <div className="space-y-4">
+    </div> : section === "cycles" ? <CycleGuidanceEditor value={guidance.cycleGuidance} disabled={disabled} onChange={cycleGuidance => update({ ...guidance, cycleGuidance })} />
+    : section === "calculations" ? <div className="space-y-6">
+      <GlimBmiRuleEditor value={guidance.nutritionCalculations?.glimBmi} disabled={disabled}
+        onChange={glimBmi => update({ ...guidance, nutritionCalculations: { ...guidance.nutritionCalculations, glimBmi } })} />
+      <CachexiaRuleEditor value={guidance.nutritionCalculations?.cachexia} disabled={disabled}
+        onChange={cachexia => update({ ...guidance, nutritionCalculations: { ...guidance.nutritionCalculations, cachexia } })} />
+      <WeightProjectionRuleEditor value={guidance.nutritionCalculations?.weightProjection} disabled={disabled}
+        onChange={weightProjection => update({ ...guidance, nutritionCalculations: { ...guidance.nutritionCalculations, weightProjection } })} />
+    </div> : section === "supplements" ? <OtherSupplementsEditor value={guidance.otherSupplements} disabled={disabled}
+      onChange={otherSupplements => update({ ...guidance, otherSupplements })} /> : <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-medium">{title}</h3><p className="text-sm text-muted-foreground">{section === "radiotherapy" ? "Nutrition guidance matched with the selected treatment and nutritional status." : section === "plans" ? "One plan per treatment stage and nutritional status." : section === "notes" ? "Conditional product exceptions applied only when the related patient fact is known." : "Editable guidance matched with confirmed assessment facts."}</p></div><Button type="button" disabled={disabled || rows.length >= 100 || (section === "radiotherapy" && !treatments.length)} onClick={() => start(section)}><Plus className="size-4" aria-hidden="true" /> Add rule</Button></div>
       <label className="relative block"><Search className="pointer-events-none absolute left-3 top-3 size-4 text-muted-foreground" aria-hidden="true" /><Input className="pl-9" aria-label={`Search ${title}`} placeholder="Search rules…" value={query} onChange={event => setQuery(event.target.value)} /></label>
       <div className="divide-y overflow-hidden rounded-lg border">{filtered.map(row => <div key={row.id} className="flex min-w-0 items-start justify-between gap-3 p-3 even:bg-muted/20"><div className="min-w-0"><p className="font-medium">{summary(row)}{!row.enabled && <span className="ml-2 text-xs font-normal text-muted-foreground">Disabled</span>}</p><p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{detail(row)}</p></div><div className="flex shrink-0 gap-1"><Button type="button" variant="ghost" size="icon" aria-label={`Edit ${summary(row)}`} disabled={disabled} onClick={() => start(section, row)}><Pencil className="size-4" /></Button><Button type="button" variant="ghost" size="icon" className="text-destructive" aria-label={`Delete ${summary(row)}`} disabled={disabled} onClick={() => setDeleting({ kind: section, id: row.id })}><Trash2 className="size-4" /></Button></div></div>)}{!filtered.length && <p className="p-5 text-sm text-muted-foreground">{rows.length ? "No rules match your search." : "No rules in this section."}</p>}</div>
