@@ -2,6 +2,7 @@ import postgres from "postgres";
 import { createEntityId } from "./lib/id";
 import type { DeploymentIdentity } from "./store";
 import type { ReportContentRequest } from "./report-content";
+import { REPORT_RUN_LEASE_MS, REPORT_WORKER_HEARTBEAT_MS } from "./report-generation-store";
 
 export type ReportContentJob = {
   id: string;
@@ -23,11 +24,14 @@ export interface ReportContentJobStore {
   claim(): Promise<ReportContentJob | null>;
   renew(id: string, attemptId: string): Promise<boolean>;
   retry(id: string, attemptId: string, errorCode: string): Promise<boolean>;
+  release(id: string, attemptId: string): Promise<boolean>;
   finish(id: string, attemptId: string, status: "READY" | "REVIEW_REQUIRED" | "FAILED", response: unknown | null, errorCode?: string): Promise<boolean>;
 }
 
-const leaseMs = 30 * 60 * 1000;
-const maxAttempts = 3;
+// Keep the outer job lease longer than the inner generation lease. A crash
+// leaves enough time for the run to expire before another worker claims it.
+export const REPORT_JOB_LEASE_MS = REPORT_RUN_LEASE_MS + REPORT_WORKER_HEARTBEAT_MS;
+export const MAX_REPORT_JOB_ATTEMPTS = 3;
 
 export class MemoryReportContentJobStore implements ReportContentJobStore {
   constructor(private readonly now = () => new Date()) {}
@@ -45,30 +49,40 @@ export class MemoryReportContentJobStore implements ReportContentJobStore {
   }
   async claim() {
     const job = this.jobs.find(row => row.status === "QUEUED" && (row.leaseExpiresAt === null || row.leaseExpiresAt <= this.now()) ||
-      row.status === "PROCESSING" && row.leaseExpiresAt !== null && row.leaseExpiresAt <= this.now() || row.status === "REVIEW_REQUIRED");
+      row.status === "PROCESSING" && (row.leaseExpiresAt === null || row.leaseExpiresAt <= this.now()) || row.status === "REVIEW_REQUIRED");
     if (!job) return null;
     // Legacy review results get one bounded recovery budget. Their response
     // remains as a marker so retries keep the same fallback-only recovery key.
     if (job.status === "REVIEW_REQUIRED") job.attempts = 0;
-    if (job.attempts >= maxAttempts) { job.status = "FAILED"; job.errorCode = "REPORT_WORKER_ATTEMPTS_EXHAUSTED"; return null; }
+    if (job.attempts >= MAX_REPORT_JOB_ATTEMPTS) {
+      Object.assign(job, { status: "FAILED", errorCode: "REPORT_WORKER_ATTEMPTS_EXHAUSTED", leaseExpiresAt: null });
+      return null;
+    }
     job.status = "PROCESSING";
     job.attemptId = createEntityId();
     job.attempts++;
-    job.leaseExpiresAt = new Date(this.now().getTime() + leaseMs);
+    job.leaseExpiresAt = new Date(this.now().getTime() + REPORT_JOB_LEASE_MS);
     return { ...job };
   }
   async retry(id: string, attemptId: string, errorCode: string) {
     const job = this.jobs.find(row => row.id === id);
     if (!job || job.status !== "PROCESSING" || job.attemptId !== attemptId || !job.leaseExpiresAt || job.leaseExpiresAt <= this.now()) return false;
-    job.status = job.attempts >= maxAttempts ? "FAILED" : "QUEUED";
+    job.status = job.attempts >= MAX_REPORT_JOB_ATTEMPTS ? "FAILED" : "QUEUED";
     job.errorCode = errorCode;
     job.leaseExpiresAt = job.status === "QUEUED" ? new Date(this.now().getTime() + 30_000 * job.attempts) : null;
+    return true;
+  }
+  async release(id: string, attemptId: string) {
+    const job = this.jobs.find(row => row.id === id);
+    if (!job || job.status !== "PROCESSING" || job.attemptId !== attemptId || !job.leaseExpiresAt || job.leaseExpiresAt <= this.now()) return false;
+    // A requested process shutdown is not a failed provider attempt.
+    Object.assign(job, { status: "QUEUED", attemptId: null, attempts: Math.max(0, job.attempts - 1), errorCode: null, leaseExpiresAt: null });
     return true;
   }
   async renew(id: string, attemptId: string) {
     const job = this.jobs.find(row => row.id === id);
     if (!job || job.status !== "PROCESSING" || job.attemptId !== attemptId || !job.leaseExpiresAt || job.leaseExpiresAt <= this.now()) return false;
-    job.leaseExpiresAt = new Date(this.now().getTime() + leaseMs);
+    job.leaseExpiresAt = new Date(this.now().getTime() + REPORT_JOB_LEASE_MS);
     return true;
   }
   async finish(id: string, attemptId: string, status: "READY" | "REVIEW_REQUIRED" | "FAILED", response: unknown | null, errorCode?: string) {
@@ -103,24 +117,29 @@ export class PostgresReportContentJobStore implements ReportContentJobStore {
   }
   async claim() {
     const [row] = await this.database<Record<string, unknown>[]>`with candidate as (
-      select id from report_content_jobs where (status='QUEUED' and (lease_expires_at is null or lease_expires_at<clock_timestamp())) or (status='PROCESSING' and lease_expires_at<clock_timestamp()) or status='REVIEW_REQUIRED'
+      select id from report_content_jobs where (status in ('QUEUED','PROCESSING') and (lease_expires_at is null or lease_expires_at<=clock_timestamp())) or status='REVIEW_REQUIRED'
       order by created_at,id for update skip locked limit 1
-    ) update report_content_jobs as job set status=case when job.status<>'REVIEW_REQUIRED' and job.attempts>=${maxAttempts} then 'FAILED' else 'PROCESSING' end,
-      error_code=case when job.status<>'REVIEW_REQUIRED' and job.attempts>=${maxAttempts} then 'REPORT_WORKER_ATTEMPTS_EXHAUSTED' else null end,
-      attempt_id=case when job.status<>'REVIEW_REQUIRED' and job.attempts>=${maxAttempts} then job.attempt_id else ${createEntityId()} end,
-      attempts=case when job.status='REVIEW_REQUIRED' then 1 when job.attempts>=${maxAttempts} then job.attempts else job.attempts+1 end,
-      lease_expires_at=case when job.status<>'REVIEW_REQUIRED' and job.attempts>=${maxAttempts} then null else clock_timestamp()+${leaseMs}*interval '1 millisecond' end
+    ) update report_content_jobs as job set status=case when job.status<>'REVIEW_REQUIRED' and job.attempts>=${MAX_REPORT_JOB_ATTEMPTS} then 'FAILED' else 'PROCESSING' end,
+      error_code=case when job.status<>'REVIEW_REQUIRED' and job.attempts>=${MAX_REPORT_JOB_ATTEMPTS} then 'REPORT_WORKER_ATTEMPTS_EXHAUSTED' else null end,
+      attempt_id=case when job.status<>'REVIEW_REQUIRED' and job.attempts>=${MAX_REPORT_JOB_ATTEMPTS} then job.attempt_id else ${createEntityId()} end,
+      attempts=case when job.status='REVIEW_REQUIRED' then 1 when job.attempts>=${MAX_REPORT_JOB_ATTEMPTS} then job.attempts else job.attempts+1 end,
+      lease_expires_at=case when job.status<>'REVIEW_REQUIRED' and job.attempts>=${MAX_REPORT_JOB_ATTEMPTS} then null else clock_timestamp()+${REPORT_JOB_LEASE_MS}*interval '1 millisecond' end
       from candidate where job.id=candidate.id returning job.id, job.credential_id as "credentialId", job.client_id as "clientId", job.deployment_id as "deploymentId", job.input, job.fingerprint, job.status, job.response, job.error_code as "errorCode", job.attempt_id as "attemptId", job.attempts, job.lease_expires_at as "leaseExpiresAt"`;
     return row?.status === "PROCESSING" ? this.map(row) : null;
   }
   async retry(id: string, attemptId: string, errorCode: string) {
-    const updated = await this.database`update report_content_jobs set status=case when attempts>=${maxAttempts} then 'FAILED' else 'QUEUED' end,
-      error_code=${errorCode},lease_expires_at=case when attempts>=${maxAttempts} then null else clock_timestamp()+attempts*30000*interval '1 millisecond' end
+    const updated = await this.database`update report_content_jobs set status=case when attempts>=${MAX_REPORT_JOB_ATTEMPTS} then 'FAILED' else 'QUEUED' end,
+      error_code=${errorCode},lease_expires_at=case when attempts>=${MAX_REPORT_JOB_ATTEMPTS} then null else clock_timestamp()+attempts*30000*interval '1 millisecond' end
+      where id=${id} and attempt_id=${attemptId} and status='PROCESSING' and lease_expires_at>clock_timestamp() returning id`;
+    return updated.length > 0;
+  }
+  async release(id: string, attemptId: string) {
+    const updated = await this.database`update report_content_jobs set status='QUEUED',attempt_id=null,attempts=greatest(0,attempts-1),error_code=null,lease_expires_at=null
       where id=${id} and attempt_id=${attemptId} and status='PROCESSING' and lease_expires_at>clock_timestamp() returning id`;
     return updated.length > 0;
   }
   async renew(id: string, attemptId: string) {
-    const updated = await this.database`update report_content_jobs set lease_expires_at=clock_timestamp()+${leaseMs}*interval '1 millisecond'
+    const updated = await this.database`update report_content_jobs set lease_expires_at=clock_timestamp()+${REPORT_JOB_LEASE_MS}*interval '1 millisecond'
       where id=${id} and attempt_id=${attemptId} and status='PROCESSING' and lease_expires_at>clock_timestamp() returning id`;
     return updated.length > 0;
   }

@@ -1,7 +1,8 @@
 import postgres from "postgres";
 import { createEntityId } from "./lib/id";
 
-export const REPORT_RUN_LEASE_MS = 15 * 60 * 1000;
+export const REPORT_WORKER_HEARTBEAT_MS = 30_000;
+export const REPORT_RUN_LEASE_MS = 4 * REPORT_WORKER_HEARTBEAT_MS;
 
 export type ReportCall = {
   step: "manager" | "writer" | "reviewer" | "revision" | "coverage" | "summarizer" | "highlighter";
@@ -49,14 +50,19 @@ export type ReportRunReservation =
 export type NewReportRun = Omit<ReportRun, "id" | "status" | "response" | "errorCode" | "attemptId" | "leaseExpiresAt" | "createdAt" | "completedAt">;
 export type ReportRunSummary = Pick<ReportRun, "id" | "clientId" | "deploymentId" | "ruleVersionId" | "checksum" | "model" | "promptVersion" | "schemaVersion" | "status" | "errorCode" | "createdAt" | "completedAt"> & { calls: ReportCall[]; generationMode?: string | null };
 export type ReportRunPage = { items: ReportRunSummary[]; total: number; page: number; pageSize: number };
+type CompatibleFingerprint = string | ((prior: Pick<ReportRun, "fingerprint" | "promptVersion" | "schemaVersion">) => boolean);
 
 export interface ReportGenerationStore {
-  // A matching v1 fingerprint permits an in-flight run to finish across the v2 rollout.
-  reserve(input: NewReportRun, legacyFingerprint?: string): Promise<ReportRunReservation>;
+  reserve(input: NewReportRun, compatibleFingerprint?: CompatibleFingerprint): Promise<ReportRunReservation>;
   renew(runId: string, attemptId: string): Promise<boolean>;
   appendCall(runId: string, attemptId: string, call: ReportCall): Promise<boolean>;
   finish(runId: string, attemptId: string, status: "READY" | "REVIEW_REQUIRED" | "FAILED", response: unknown | null, errorCode?: string): Promise<boolean>;
   list(input: { page: number; pageSize: number; clientId?: string }): Promise<ReportRunPage>;
+}
+
+function matchesCompatibleFingerprint(prior: ReportRun, candidate?: CompatibleFingerprint): boolean {
+  if (typeof candidate === "function") return candidate(prior);
+  return prior.schemaVersion === 1 && prior.fingerprint === candidate;
 }
 
 export class MemoryReportGenerationStore implements ReportGenerationStore {
@@ -66,14 +72,14 @@ export class MemoryReportGenerationStore implements ReportGenerationStore {
   isActive(runId: string, attemptId: string) {
     return this.runs.some(run => run.id === runId && run.attemptId === attemptId && run.status === "PROCESSING" && run.leaseExpiresAt > this.now());
   }
-  async reserve(input: NewReportRun, legacyFingerprint?: string): Promise<ReportRunReservation> {
+  async reserve(input: NewReportRun, compatibleFingerprint?: CompatibleFingerprint): Promise<ReportRunReservation> {
     const prior = this.runs.find(row => row.deploymentId === input.deploymentId && row.idempotencyKey === input.idempotencyKey);
     if (prior) {
-      const legacy = prior.schemaVersion === 1 && prior.fingerprint === legacyFingerprint;
-      if (prior.fingerprint !== input.fingerprint && !legacy) return { status: "CONFLICT" };
+      const matchesPrior = matchesCompatibleFingerprint(prior, compatibleFingerprint);
+      if (prior.fingerprint !== input.fingerprint && !matchesPrior) return { status: "CONFLICT" };
       if (prior.status === "PROCESSING" && prior.leaseExpiresAt > this.now()) return { status: "IN_PROGRESS" };
       if (prior.response !== null) return { status: "DUPLICATE", run: prior };
-      if (legacy) Object.assign(prior, { fingerprint: input.fingerprint, promptVersion: input.promptVersion, schemaVersion: input.schemaVersion });
+      if (matchesPrior) Object.assign(prior, { fingerprint: input.fingerprint, promptVersion: input.promptVersion, schemaVersion: input.schemaVersion });
       prior.model = input.model;
       prior.status = "PROCESSING";
       prior.attemptId = createEntityId();
@@ -118,13 +124,13 @@ export class MemoryReportGenerationStore implements ReportGenerationStore {
 
 export class PostgresReportGenerationStore implements ReportGenerationStore {
   constructor(private readonly database: ReturnType<typeof postgres>) {}
-  async reserve(input: NewReportRun, legacyFingerprint?: string): Promise<ReportRunReservation> {
+  async reserve(input: NewReportRun, compatibleFingerprint?: CompatibleFingerprint): Promise<ReportRunReservation> {
     return this.database.begin(async tx => {
       await tx`select pg_advisory_xact_lock(hashtext(${`${input.deploymentId}:report:${input.idempotencyKey}`}))`;
       const [prior] = await tx<(ReportRun & { leaseActive: boolean })[]>`select id, client_id as "clientId", deployment_id as "deploymentId", assessment_reference as "assessmentReference", result_reference as "resultReference", rule_version_id as "ruleVersionId", checksum, idempotency_key as "idempotencyKey", fingerprint, model, prompt_version as "promptVersion", schema_version as "schemaVersion", status, response, error_code as "errorCode", attempt_id as "attemptId", lease_expires_at as "leaseExpiresAt", lease_expires_at > clock_timestamp() as "leaseActive", created_at as "createdAt", completed_at as "completedAt" from report_generation_runs where deployment_id=${input.deploymentId} and idempotency_key=${input.idempotencyKey}`;
       if (prior) {
-        const legacy = prior.schemaVersion === 1 && prior.fingerprint === legacyFingerprint;
-        if (prior.fingerprint !== input.fingerprint && !legacy) return { status: "CONFLICT" };
+        if (prior.fingerprint !== input.fingerprint && !matchesCompatibleFingerprint(prior, compatibleFingerprint))
+          return { status: "CONFLICT" };
         if (prior.status === "PROCESSING" && prior.leaseActive) return { status: "IN_PROGRESS" };
         if (prior.response !== null) return { status: "DUPLICATE", run: prior };
         const attemptId = createEntityId();

@@ -10,10 +10,10 @@ or free-form clinical notes at this endpoint.
 - A rule version may contain `reportAi`: `enabled`, `model`, `writerPrompt`, and
   `reviewerPrompt`. Its model field remains `openai/gpt-6-luna` for compatibility;
   server-owned stage assignments select the actual model for each call.
-- Both provider adapters use the same model roles: manager, clinical reviewer and
-  coverage use GPT-6.1 Sol; writer, revision, intervention summaries and highlighting
-  use GPT-6 Luna. Scoring shares this mapping between its adapters. Provider-specific
-  model IDs differ (`openai/` prefix for OpenRouter), while orchestration stays the same.
+- All provider adapters share the same report workers and role routing. OpenRouter
+  uses `openai/gpt-6-luna-pro` for the manager and `openai/gpt-6-luna` for the
+  other workers. Both roles default to `gpt-6-luna` on direct OpenAI and the
+  local Codex proxy.
 - The editable prompts are user-role content. Fixed safety and evidence rules are
   server-owned system-role content. Editing an active rule is prohibited by the
   existing rule lifecycle; copy it to a draft to change prompts.
@@ -25,6 +25,13 @@ or free-form clinical notes at this endpoint.
   `REPORT_AI_PROVIDER=codex_proxy` to keep the local proxy selected. Changing model
   assignments does not change this provider setting. The provider is disabled by default; the key is never
   returned to Application or the admin UI.
+- For direct OpenAI, set `OPENAI_API_KEY` in the Scoring server's local `.env`,
+  select `REPORT_AI_PROVIDER=openai` with `NODE_ENV=development` and
+  `REPORT_AI_PROVIDER_ENABLED=true`, then restart the Scoring API. The
+  `OPENAI_REPORT_MANAGER_MODEL` and `OPENAI_REPORT_WORKER_MODEL` select
+  `gpt-6-luna` for all direct OpenAI stages. Requests set `store: false`. Use synthetic assessment data
+  for development checks. Restore `REPORT_AI_PROVIDER=openrouter` and restart to
+  use the original routing and models.
 - OpenRouter requests require Azure routing, zero data retention, denied provider
   data collection, and no provider fallback. A response that explicitly identifies
   another provider is rejected. If OpenRouter has no Azure zero-retention endpoint
@@ -52,7 +59,7 @@ the allowlisted fields. Scoring does not retain a second assessment-answer snaps
 and therefore cannot independently compare those facts with the original answers.
 Any other integration using a deployment credential must uphold the same boundary.
 
-Scoring resolves only matched guidance. The response contains nine narrative
+Scoring resolves only matched guidance. The response contains eleven narrative
 fields with evidence IDs, resolved guidance, result and rule provenance, model,
 prompt/schema versions, run ID, status, and issue codes. Possible treatment
 toxicities carry conditional nutrition guidance and remain separate from confirmed
@@ -63,7 +70,19 @@ When no single Products & doses rule is selected, Scoring omits the product plan
 and product exception wording from the report packet. Other matched sections can
 still be generated.
 
-The report coordinator holds the pinned matched evidence and decides whether a
+New Application requests select `reportFormat: "approved_niq"`. The matched
+packet returns `guidance.approvedSections` with calculated nutrition targets,
+applicable GLIM BMI and cachexia results, qualifying weight projection, the
+selected cycle guide, the status-specific toxicity table, and linked references.
+Scoring uses the assessment's pinned rule version. The narrative prompts receive
+confirmed assessment facts, applicable evidence, and relevant glossary
+definitions. The writer edits the summary and reported-symptom prose. The
+reviewer returns a verdict for every field, and only approved edits can replace
+their grounded baseline. The manager ranks the summary's eligible priority rows
+by ID after review. The report layout reads measurements, quantities, dates,
+scores, and reference links from the structured fields.
+
+For legacy report requests, the coordinator holds the pinned matched evidence and decides whether a
 draft can issue. It calls specialized writer, reviewer, coverage, intervention
 summary, and highlighter workers. The writer can repair passages after reviewer
 or coverage findings. Local schema and evidence checks are independent of the
@@ -76,9 +95,13 @@ or `REVIEW_REQUIRED` decision; workers cannot approve their own output.
 These are distinct role-specific model calls inside one durable Scoring job, not
 separately queued services. The job store persists input, status, lease, attempts,
 and the final response; the generation store records each worker call and fences
-late attempts. Active model work renews both attempt-fenced leases each minute.
+late attempts. Active model work renews both attempt-fenced leases every 30 seconds.
 If either renewal fails, that attempt stops before another model step or final
-approval. If the provider is disabled, fails, or its output needs review,
+approval. Temporary availability, timeout and rate-limit failures on approved
+durable jobs retry under the same job ID. A restart can reuse completed calls
+when the prior prompt, inputs, schema, provider and model match exactly. An
+orderly shutdown releases its current job, and an abrupt shutdown recovers
+through the database lease. If the provider is disabled, retries are exhausted, or its output needs review,
 the coordinator tries a deterministic fallback from pinned matched rules. The
 fallback issues `READY` only when its source and coverage checks pass. Missing
 source evidence or invalid output fails rather than producing unsupported

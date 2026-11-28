@@ -54,7 +54,7 @@ export interface AppOptions {
   reportGenerationStore?: ReportGenerationStore;
   reportTraceStore?: ReportTraceStore;
   reportContentJobStore?: ReportContentJobStore;
-  onReportJobTick?: (tick: () => Promise<void>) => void;
+  onReportJobTick?: (tick: (signal?: AbortSignal) => Promise<void>) => void;
   reportTextProvider?: ReportTextProvider;
 }
 

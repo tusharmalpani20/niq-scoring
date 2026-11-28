@@ -1,5 +1,5 @@
 import type { ReportTraceStore } from "./report-trace-store";
-import type { ReportGenerationStore } from "./report-generation-store";
+import { REPORT_WORKER_HEARTBEAT_MS, type ReportGenerationStore } from "./report-generation-store";
 import type { ReportContentJobStore } from "./report-content-job-store";
 import { REPORT_AI_ACTIVE_MODEL, ReportModelError, type ReportTextProvider, type ReportStep } from "./openrouter-report-client";
 
@@ -10,6 +10,10 @@ export class ReportTraceError extends Error {
   constructor() { super("REPORT_TRACE_UNAVAILABLE"); }
 }
 
+export function isTransientReportModelError(error: unknown): error is ReportModelError {
+  return error instanceof ReportModelError && ["MODEL_UNAVAILABLE", "MODEL_TIMEOUT", "MODEL_RATE_LIMITED"].includes(error.code);
+}
+
 /** Runs one specialized report step while preserving run-level usage and lease fencing. */
 export function createReportAgentWorkers(options: {
   provider: ReportTextProvider;
@@ -18,8 +22,10 @@ export function createReportAgentWorkers(options: {
   runId: string;
   attemptId: string;
   jobLease?: { store: ReportContentJobStore; id: string; attemptId: string };
+  signal?: AbortSignal;
+  resumeCompletedCalls?: boolean;
 }) {
-  const { provider, runStore, traceStore, runId, attemptId, jobLease } = options;
+  const { provider, runStore, traceStore, runId, attemptId, jobLease, signal, resumeCompletedCalls } = options;
   let sequence = 0;
   let traceUnavailable = false;
   const traceFailure = () => { traceUnavailable = true; return new ReportTraceError(); };
@@ -28,7 +34,7 @@ export function createReportAgentWorkers(options: {
   // A report can make many sequential model calls. Renew both leases while a
   // call is in flight so another worker cannot claim the same job mid-report.
   const heartbeat = setInterval(async () => {
-    if (renewing || leaseLost) return;
+    if (renewing || leaseLost || signal?.aborted) return;
     renewing = true;
     try {
       if (jobLease && !await jobLease.store.renew(jobLease.id, jobLease.attemptId)) {
@@ -38,10 +44,19 @@ export function createReportAgentWorkers(options: {
       if (!await runStore.renew(runId, attemptId)) leaseLost = true;
     } catch { leaseLost = true; }
     finally { renewing = false; }
-  }, 60_000);
+  }, REPORT_WORKER_HEARTBEAT_MS);
   const assertActive = () => {
     if (traceUnavailable) throw new ReportTraceError();
-    if (leaseLost) throw new ReportAttemptLost();
+    if (leaseLost || signal?.aborted) throw new ReportAttemptLost();
+  };
+  const beforeAttempt = async () => {
+    assertActive();
+    // Recheck durable ownership before each provider request or checkpoint reuse.
+    try {
+      if (jobLease && !await jobLease.store.renew(jobLease.id, jobLease.attemptId)) leaseLost = true;
+      if (!leaseLost && !await runStore.renew(runId, attemptId)) leaseLost = true;
+    } catch { throw traceFailure(); }
+    assertActive();
   };
   const invoke = async (step: ReportStep, system: string, user: string, schema: Record<string, unknown>): Promise<unknown> => {
     assertActive();
@@ -57,21 +72,31 @@ export function createReportAgentWorkers(options: {
       catch { throw traceFailure(); }
       if (!saved) throw new ReportAttemptLost();
     };
+    const model = provider.modelForStep?.(step) ?? provider.model;
+    const requestModel = resumeCompletedCalls && provider.provider && model ? { provider: provider.provider, model } : undefined;
+    if (requestModel && traceStore.findCompletedCall) {
+      await beforeAttempt();
+      let previous;
+      try { previous = await traceStore.findCompletedCall(runId, attemptId, input, requestModel); }
+      catch { throw traceFailure(); }
+      assertActive();
+      if (previous) {
+        const payload = { step, sequence: input.sequence, previousAttemptId: previous.attemptId, previousCallId: previous.id };
+        let saved: boolean;
+        try { saved = await traceStore.appendEvent(runId, attemptId, { stage: "call_resumed", payload }); }
+        catch { throw traceFailure(); }
+        if (!saved) throw new ReportAttemptLost();
+        await persist({ response: previous.response, usage: { requestModel, resumedFromCallId: previous.id } });
+        return previous.response;
+      }
+    }
     const started = performance.now();
     let observedAttempts = 0;
     const providerAttempts: unknown[] = [];
     let completion;
     try {
-      completion = await provider.complete({ step, system: input.system, user, schema, beforeAttempt: async () => {
-        assertActive();
-        // Recheck durable ownership before each paid retry, not only on the
-        // heartbeat or after a response has already consumed inference.
-        try {
-          if (jobLease && !await jobLease.store.renew(jobLease.id, jobLease.attemptId)) leaseLost = true;
-          if (!leaseLost && !await runStore.renew(runId, attemptId)) leaseLost = true;
-        } catch { throw traceFailure(); }
-        assertActive();
-      }, onAttempt: async outcome => {
+      completion = await provider.complete({ step, system: input.system, user, schema,
+        ...(signal ? { signal } : {}), beforeAttempt, onAttempt: async outcome => {
         assertActive();
         // Record actual upstream requests, including failed/retried billed output.
         // No raw response, refusal text, credentials or prompts enter usage events.
@@ -102,8 +127,9 @@ export function createReportAgentWorkers(options: {
       throw error;
     }
     assertActive();
-    await persist({ response: completion.content, usage: { ...completion.usage, ...(observedAttempts ? { providerAttempts } : {}) } });
     if (!observedAttempts && !await runStore.appendCall(runId, attemptId, { step, status: "SUCCEEDED", errorCode: null, ...completion.usage })) throw new ReportAttemptLost();
+    await persist({ response: completion.content, usage: { ...completion.usage, ...(requestModel ? { requestModel } : {}),
+      ...(observedAttempts ? { providerAttempts } : {}) } });
     return completion.content;
   };
   return { invoke, assertActive, stop: () => clearInterval(heartbeat) };

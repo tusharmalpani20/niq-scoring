@@ -76,13 +76,22 @@ test.skipIf(process.env.REPORT_TRACE_DATABASE_TEST !== "1")("PostgreSQL trace pe
     expect(one).toBeString(); expect(two).toBeString();
     expect(await traces.beginCall("run", "old-attempt", { ...request, sequence: 3 })).toBeNull();
     expect(await traces.completeCall("run", "old-attempt", one!, { response: {} })).toBe(false);
-    expect(await traces.completeCall("run", "attempt", one!, { response: { exact: "response" }, usage: { promptTokens: 10 } })).toBe(true);
+    const model = { provider: "test-provider", model: "test-model" };
+    expect(await traces.completeCall("run", "attempt", one!, { response: { exact: "response" },
+      usage: { promptTokens: 10, requestModel: model } })).toBe(true);
     expect(await traces.appendEvent("run", "attempt", { stage: "review", payload: { decision: "repair" } })).toBe(true);
     expect((await traces.read("run"))?.calls.map(call => call.sequence)).toEqual([1, 2]);
     expect((await traces.read("run"))?.calls[0]?.response).toEqual({ exact: "response" });
     await database`update report_generation_runs set lease_expires_at=now()-interval '1 second' where id='run'`;
     expect(await traces.completeCall("run", "attempt", two!, { response: {} })).toBe(false);
     expect(await traces.appendEvent("run", "attempt", { stage: "late", payload: {} })).toBe(false);
+    await database`update report_generation_runs set attempt_id='new-attempt',lease_expires_at=now()+interval '2 minutes' where id='run'`;
+    expect(await traces.findCompletedCall("run", "new-attempt", request, model)).toEqual({
+      id: one!, attemptId: "attempt", response: { exact: "response" },
+    });
+    expect(await traces.findCompletedCall("run", "new-attempt", { ...request, user: "changed context" }, model)).toBeNull();
+    expect(await traces.findCompletedCall("run", "new-attempt", request, { ...model, model: "different-model" })).toBeNull();
+    expect(await traces.findCompletedCall("run", "new-attempt", { ...request, sequence: 2 }, model)).toBeNull();
     await database`update report_trace_calls set expires_at=now()-interval '1 second'`;
     await database`update report_trace_events set expires_at=now()-interval '1 second'`;
     expect(await traces.read("run")).toMatchObject({ calls: [], events: [] });

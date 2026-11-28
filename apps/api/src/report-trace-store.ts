@@ -5,12 +5,15 @@ import type { MemoryReportGenerationStore, ReportRun } from "./report-generation
 /** Assessment-derived prompts/responses expire after 30 days; usage metadata is separate. */
 export const REPORT_TRACE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export type NewTraceCall = { sequence: number; step: string; system: string; user: string; schema: Record<string, unknown> };
+export type TraceModel = { provider: string; model: string };
+type CompletedTraceCall = { id: string; attemptId: string; response: unknown };
 export type TraceCompletion = { response?: unknown; usage?: unknown; errorCode?: string | null };
 export type ReportTraceCall = NewTraceCall & { id: string; attemptId: string; response: unknown | null; usage: unknown | null; errorCode: string | null; createdAt: string; completedAt: string | null; expiresAt: string };
 export type ReportTraceEvent = { id: string; attemptId: string; stage: string; payload: unknown; createdAt: string; expiresAt: string };
 export type ReportTrace = { run: Pick<ReportRun, "id" | "clientId" | "deploymentId" | "promptVersion" | "schemaVersion" | "status" | "createdAt">; retentionDays: number; calls: ReportTraceCall[]; events: ReportTraceEvent[] };
 export interface ReportTraceStore {
   beginCall(runId: string, attemptId: string, input: NewTraceCall): Promise<string | null>;
+  findCompletedCall?(runId: string, attemptId: string, input: NewTraceCall, model: TraceModel): Promise<CompletedTraceCall | null>;
   completeCall(runId: string, attemptId: string, callId: string, input: TraceCompletion): Promise<boolean>;
   appendEvent(runId: string, attemptId: string, input: { stage: string; payload: unknown }): Promise<boolean>;
   read(runId: string): Promise<ReportTrace | null>;
@@ -31,6 +34,17 @@ export class MemoryReportTraceStore implements ReportTraceStore {
     const id = createEntityId();
     this.calls.push({ ...structuredClone(input), id, runId, attemptId, response: null, usage: null, errorCode: null, createdAt: this.now().toISOString(), completedAt: null, expiresAt: new Date(this.now().getTime() + REPORT_TRACE_RETENTION_MS).toISOString() });
     return id;
+  }
+  async findCompletedCall(runId: string, attemptId: string, input: NewTraceCall, model: TraceModel) {
+    if (!this.active(runId, attemptId)) return null;
+    const call = [...this.calls].reverse().find(row => {
+      const replay = (row.usage as { requestModel?: TraceModel } | null)?.requestModel;
+      return row.runId === runId && row.attemptId !== attemptId && row.sequence === input.sequence && row.step === input.step
+        && row.system === input.system && row.user === input.user && JSON.stringify(row.schema) === JSON.stringify(input.schema)
+        && row.completedAt !== null && row.errorCode === null && row.response !== null && row.expiresAt > this.now().toISOString()
+        && replay?.provider === model.provider && replay.model === model.model;
+    });
+    return call ? structuredClone({ id: call.id, attemptId: call.attemptId, response: call.response }) : null;
   }
   async completeCall(runId: string, attemptId: string, callId: string, input: TraceCompletion) {
     if (!this.active(runId, attemptId)) return false;
@@ -68,6 +82,19 @@ export class PostgresReportTraceStore implements ReportTraceStore {
     ) insert into report_trace_calls (id,run_id,attempt_id,sequence,step,system_prompt,user_prompt,response_schema,expires_at)
     select ${id},id,${attemptId},${input.sequence},${input.step},${input.system},${input.user},${this.database.json(input.schema as never)},clock_timestamp()+${REPORT_TRACE_RETENTION_MS}*interval '1 millisecond' from current_run returning id`;
     return inserted.length ? id : null;
+  }
+  async findCompletedCall(runId: string, attemptId: string, input: NewTraceCall, model: TraceModel) {
+    const [call] = await this.database<CompletedTraceCall[]>`
+      select id, attempt_id as "attemptId", response from report_trace_calls
+      where run_id=${runId} and attempt_id<>${attemptId} and sequence=${input.sequence} and step=${input.step}
+        and system_prompt=${input.system} and user_prompt=${input.user} and response_schema=${this.database.json(input.schema as never)}
+        and completed_at is not null and error_code is null and response is not null and expires_at>clock_timestamp()
+        and usage->'requestModel'->>'provider'=${model.provider} and usage->'requestModel'->>'model'=${model.model}
+        and exists (select 1 from report_generation_runs where id=${runId} and attempt_id=${attemptId}
+          and status='PROCESSING' and lease_expires_at>clock_timestamp())
+      order by completed_at desc,id desc limit 1
+    `;
+    return call ?? null;
   }
   async completeCall(runId: string, attemptId: string, callId: string, input: TraceCompletion) {
     const updated = await this.database`with current_run as (

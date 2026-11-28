@@ -40,7 +40,7 @@ const workflow = environment.FACE_SCAN_ENCRYPTION_KEY && environment.CAREPLIX_AC
     }) : undefined;
 const reportTraceStore = new PostgresReportTraceStore(database);
 const reportTextProvider = createReportTextProvider(environment);
-let reportJobTick: (() => Promise<void>) | undefined;
+let reportJobTick: ((signal?: AbortSignal) => Promise<void>) | undefined;
 const app = createApp({
   ...(workflow ? { faceScanWorkflow: workflow } : {}),
   faceScanWebhookConfirmed: environment.FACE_SCAN_WEBHOOK_BEARER_CONFIRMED,
@@ -97,7 +97,7 @@ const app = createApp({
   },
 });
 
-Bun.serve({
+const server = Bun.serve({
   port: environment.PORT,
   fetch: app.fetch,
 });
@@ -115,19 +115,30 @@ if (workflow) setInterval(async () => {
   finally { workerRunning = false; }
 }, 5_000);
 
-let reportWorkerRunning = false;
-setInterval(async () => {
-  if (reportWorkerRunning || !reportJobTick) return;
-  reportWorkerRunning = true;
-  try { await reportJobTick(); }
-  catch (error) {
+let reportWork: Promise<void> | undefined;
+const reportShutdown = new AbortController();
+const reportWorkerTimer = setInterval(() => {
+  if (reportWork || !reportJobTick || reportShutdown.signal.aborted) return;
+  reportWork = reportJobTick(reportShutdown.signal).catch(error => {
     captureOperationalFailure("report_worker", error);
     const failure = error as { name?: string; code?: string; message?: string };
     console.error(JSON.stringify({ event: "report_worker_error", name: failure?.name ?? "UnknownError",
       code: failure?.code ?? null, message: failure?.message?.slice(0, 200) ?? "Report worker failed" }));
-  }
-  finally { reportWorkerRunning = false; }
+  }).finally(() => { reportWork = undefined; });
 }, 5_000);
+
+async function stopServer() {
+  if (reportShutdown.signal.aborted) return;
+  clearInterval(reportWorkerTimer);
+  reportShutdown.abort();
+  void server.stop();
+  // Wait briefly for the abort to fence the active run and release its job.
+  // A forced exit is still recovered by the database leases.
+  if (reportWork) await Promise.race([reportWork, Bun.sleep(4_000)]);
+  process.exit(0);
+}
+process.once("SIGINT", () => { void stopServer(); });
+process.once("SIGTERM", () => { void stopServer(); });
 
 // Expired clinical traces are hidden immediately and physically removed in
 // bounded batches. Usage metadata and report records have separate lifetimes.

@@ -90,6 +90,10 @@ function fixtureManager(system: string, user: string, schema: Record<string, unk
     return { retainedIssueIndexes: issues ? (JSON.parse(issues) as Array<{ index: number }>).map(issue => issue.index) : [] };
   }
   if (properties?.decision) return { decision: "approve", issues: [] };
+  if (properties?.priorityIds) {
+    const input = JSON.parse(user) as { count: number; candidates: { id: string }[] };
+    return { priorityIds: input.candidates.slice(0, input.count).map(item => item.id) };
+  }
   if (properties?.accepted) return { accepted: true, issues: [] };
   throw new Error(`Unexpected manager fixture schema: ${system}`);
 }
@@ -164,7 +168,7 @@ async function setup(handler: (step: Step, call: number, user: string, system: s
   const evidence = reportEvidence(definition, facts, { id: "low", label: "Low Risk" }, guidance);
   const verifiedFixture = buildDeterministicReportFallback({ facts, classification: { id: "low", label: "Low Risk" }, guidance, evidence }).narrative;
   let calls = 0;
-  const provider: ReportTextProvider = { complete: async ({ step, user, system, schema }) => ({
+  const provider: ReportTextProvider = { model: usage.model, provider: usage.provider, complete: async ({ step, user, system, schema }) => ({
     content: step === "coverage" ? await (coverageAuditor?.(user) ?? fixtureCoverage(user))
       : step === "highlighter"
       ? highlighter?.(user) ?? fixtureHighlights(user)
@@ -176,7 +180,7 @@ async function setup(handler: (step: Step, call: number, user: string, system: s
         return (schema.properties as Record<string, unknown> | undefined)?.edits ? fixturePatches(user, selected) : selected;
       })(), usage,
   }) };
-  let jobTick!: () => Promise<void>;
+  let jobTick!: (signal?: AbortSignal) => Promise<void>;
   const traces = new MemoryReportTraceStore(runs);
   const authStore = new MemoryAdminAuthStore();
   const app = createApp({ store, authStore, reportContentJobStore: jobs, onReportJobTick: tick => { jobTick = tick; }, reportGenerationStore: runs, reportTraceStore: traces, reportTextProvider: provider,
@@ -1254,6 +1258,126 @@ test("an exhausted reviewer completes the same durable job from pinned guidance 
   const trace = await f.traces.read(f.runs.runs[0]!.id);
   expect(trace?.events.find(row => row.stage === "fallback_selected")?.payload).toMatchObject({issues: ["MODEL_OUTPUT_LIMIT"]});
   expect(f.runs.runs).toHaveLength(1);
+});
+
+const approvedTestEdition = {
+  overview: omittedPart,
+  keyFindings: { text: "Your NIQ score of 12 indicates low risk.", evidenceIds: ["fact:niq_risk"] },
+  overallSummary: { text: "The assessment identified low nutrition risk.", evidenceIds: ["fact:niq_risk"] },
+  effectsAdvice: omittedPart,
+};
+const acceptedApprovedEdition = Object.fromEntries(Object.keys(approvedTestEdition).map(field => [field, { accepted: true, reason: "" }]));
+
+test("approved durable provider retries resume completed calls on the same run", async () => {
+  let time = new Date("2026-01-02T00:00:00Z");
+  const jobs = new MemoryReportContentJobStore(() => time);
+  const runs = new MemoryReportGenerationStore(() => time);
+  let writes = 0, reviews = 0;
+  const f = await setup(step => {
+    if (step === "reviewer") {
+      if (++reviews === 1) throw new ReportModelError("MODEL_RATE_LIMITED", usage);
+      return acceptedApprovedEdition;
+    }
+    writes++;
+    return approvedTestEdition;
+  }, undefined, runs, undefined, undefined, undefined, undefined, jobs);
+  const submitted = await (await f.call("report-content/jobs", f.request({ reportFormat: "approved_niq" }))).json();
+  const poll = async () => (await f.app.request(`/v1/assessments/report-content/jobs/${submitted.runId}`, {
+    headers: { authorization: `Bearer ${f.token}` },
+  })).json();
+  await f.jobTick();
+  expect(await poll()).toMatchObject({ status: "QUEUED", attempts: 1, retryScheduled: true, errorCode: "MODEL_RATE_LIMITED" });
+  time = new Date(time.getTime() + 30_001);
+  await f.jobTick();
+  expect(await poll()).toMatchObject({ status: "READY", attempts: 2, response: { generationMode: "AGENT" } });
+  expect(writes).toBe(1);
+  expect(reviews).toBe(2);
+  expect(f.runs.runs).toHaveLength(1);
+  const trace = await f.traces.read(f.runs.runs[0]!.id);
+  expect(trace?.events.some(event => event.stage === "call_resumed")).toBe(true);
+  expect(f.runs.calls.filter(row => row.call.step === "writer")).toHaveLength(1);
+});
+
+test("a controlled worker restart releases the same job without losing completed work or charging its retry budget", async () => {
+  const restart = new AbortController();
+  let entered!: () => void;
+  const atReview = new Promise<void>(resolve => { entered = resolve; });
+  let writes = 0, reviews = 0;
+  const f = await setup(async step => {
+    if (step === "reviewer") {
+      if (++reviews === 1) {
+        entered();
+        await new Promise<void>((_resolve, reject) => restart.signal.addEventListener("abort", () => reject(restart.signal.reason), { once: true }));
+      }
+      return acceptedApprovedEdition;
+    }
+    writes++;
+    return approvedTestEdition;
+  });
+  const submitted = await (await f.call("report-content/jobs", f.request({ reportFormat: "approved_niq" }))).json();
+  const poll = async () => (await f.app.request(`/v1/assessments/report-content/jobs/${submitted.runId}`, {
+    headers: { authorization: `Bearer ${f.token}` },
+  })).json();
+  const interrupted = f.jobTick(restart.signal);
+  await atReview;
+  expect(await poll()).toMatchObject({ status: "PROCESSING", attempts: 1 });
+  restart.abort();
+  await interrupted;
+  expect(await poll()).toMatchObject({ status: "QUEUED", attempts: 0, retryScheduled: false });
+  await f.jobTick();
+  expect(await poll()).toMatchObject({ status: "READY", attempts: 1, response: { generationMode: "AGENT" } });
+  expect(writes).toBe(1);
+  expect(reviews).toBe(2);
+  expect(f.runs.runs).toHaveLength(1);
+});
+
+test("a queued approved job can recover across a compatible prompt-version rollout", async () => {
+  let time = new Date("2026-01-02T00:00:00Z");
+  const jobs = new MemoryReportContentJobStore(() => time);
+  const runs = new MemoryReportGenerationStore(() => time);
+  let writes = 0;
+  const f = await setup(step => {
+    if (step === "reviewer") return acceptedApprovedEdition;
+    if (++writes === 1) throw new ReportModelError("MODEL_UNAVAILABLE", usage);
+    return approvedTestEdition;
+  }, undefined, runs, undefined, undefined, undefined, undefined, jobs);
+  const input = f.request({ reportFormat: "approved_niq" });
+  const submitted = await (await f.call("report-content/jobs", input)).json();
+  await f.jobTick();
+  const run = runs.runs[0]!;
+  const oldPromptVersion = run.promptVersion.replace(/-\d+$/, "-1");
+  run.promptVersion = oldPromptVersion;
+  run.fingerprint = ruleChecksum({ endpoint: "report-content", assessmentReference: input.assessmentReference,
+    resultReference: input.resultReference, checksum: run.checksum, promptVersion: oldPromptVersion, facts: input.facts });
+  time = new Date(time.getTime() + 30_001);
+  await f.jobTick();
+  const poll = await (await f.app.request(`/v1/assessments/report-content/jobs/${submitted.runId}`, {
+    headers: { authorization: `Bearer ${f.token}` },
+  })).json();
+  expect(poll).toMatchObject({ status: "READY", attempts: 2, response: { generationMode: "AGENT", runId: run.id } });
+  expect(run.promptVersion).toEndWith("-approved-niq-15");
+  expect(runs.runs).toHaveLength(1);
+});
+
+test("an approved durable job uses verified fallback when persistent provider errors exhaust its retry budget", async () => {
+  let time = new Date("2026-01-02T00:00:00Z");
+  const jobs = new MemoryReportContentJobStore(() => time);
+  const runs = new MemoryReportGenerationStore(() => time);
+  const f = await setup(() => { throw new ReportModelError("MODEL_TIMEOUT", usage); }, undefined, runs,
+    undefined, undefined, undefined, undefined, jobs);
+  const submitted = await (await f.call("report-content/jobs", f.request({ reportFormat: "approved_niq" }))).json();
+  const poll = async () => (await f.app.request(`/v1/assessments/report-content/jobs/${submitted.runId}`, {
+    headers: { authorization: `Bearer ${f.token}` },
+  })).json();
+  for (const delay of [30_001, 60_001]) {
+    await f.jobTick();
+    expect(await poll()).toMatchObject({ status: "QUEUED", retryScheduled: true, errorCode: "MODEL_TIMEOUT" });
+    time = new Date(time.getTime() + delay);
+  }
+  await f.jobTick();
+  expect(await poll()).toMatchObject({ status: "READY", attempts: 3, response: { generationMode: "RULE_FALLBACK" } });
+  expect(f.runs.runs).toHaveLength(1);
+  expect(f.getCalls()).toBe(3);
 });
 
 test("an invalid source plan completes one durable job and resubmission reuses its fallback", async () => {

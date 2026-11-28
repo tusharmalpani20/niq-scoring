@@ -9,11 +9,15 @@ import { ruleChecksum } from "./rule-routes";
 import type { DeploymentIdentity, ScoringStore } from "./store";
 import type { ReportTraceStore } from "./report-trace-store";
 import type { ReportGenerationStore } from "./report-generation-store";
-import type { ReportContentJobStore } from "./report-content-job-store";
+import { MAX_REPORT_JOB_ATTEMPTS, type ReportContentJobStore } from "./report-content-job-store";
 import { withReportProductImages } from "./report-product-images";
 import { buildDeterministicReportFallback, ReportFallbackError } from "./report-fallback";
 import { manageReportAgents } from "./report-manager";
-import { createReportAgentWorkers, ReportAttemptLost, ReportTraceError } from "./report-agent-worker";
+import { buildApprovedReportEditorial, rankApprovedReportEditorial } from "./report-approved-editorial";
+import { writeApprovedReportNarrative } from "./report-approved-narrative";
+import { approvedFoodCandidates, approvedFoodGuideContext, buildApprovedFoodGuide } from "./report-approved-food";
+import { relevantReportGlossary } from "./approved-report-sections";
+import { createReportAgentWorkers, isTransientReportModelError, ReportAttemptLost, ReportTraceError } from "./report-agent-worker";
 import { REPORT_AI_ACTIVE_MODEL, ReportModelError, type ReportTextProvider } from "./openrouter-report-client";
 import { eligibleClinicianToxicityOptions, matchedReportPacket, reportContentRequestSchema, reportEvidence, reportToxicityOptionsRequestSchema, validateReportFacts, validateReportSelection, type ReportContentRequest } from "./report-content";
 
@@ -83,7 +87,7 @@ export function installReportAiRoutes(app: Hono, options: {
   });
 
   const generateReport = async (c: Context, identity: DeploymentIdentity, input: ReportContentRequest, allowFallback = true,
-    jobLease?: { id: string; attemptId: string }, forceFallback = false): Promise<Response> => {
+    jobLease?: { id: string; attemptId: string; attempts: number; signal?: AbortSignal }, forceFallback = false): Promise<Response> => {
     if (!provider && !allowFallback) return c.json({ error: "REPORT_AI_NOT_CONFIGURED" }, 503);
     try {
       const { binding, rule } = await scoringStore.bindAssessment({ identity, assessmentReference: input.assessmentReference, platformEnabled, create: false });
@@ -103,23 +107,43 @@ export function installReportAiRoutes(app: Hono, options: {
       if (!classification) return c.json({ error: "UNMATCHED_CLASSIFICATION" }, 422);
       if (input.facts.reviewedRiskCategoryId && classification.id !== input.facts.reviewedRiskCategoryId) return c.json({ error: "RISK_CATEGORY_MISMATCH" }, 409);
       const productCatalog = await scoringStore.products.list();
-      const guidance = matchedReportPacket(definition, input.facts, classification.id, input.facts.assessmentDate, productCatalog);
+      const approvedPresentation = input.reportFormat === "approved_niq";
+      const guidance = matchedReportPacket(definition, input.facts, classification.id, input.facts.assessmentDate, productCatalog, input.reportFormat);
       const evidence = reportEvidence(definition, input.facts, { id: classification.id, label: classification.label }, guidance);
+      const foodContext = approvedPresentation ? approvedFoodGuideContext(input.facts, evidence) : undefined;
+      const foodCandidates = foodContext ? approvedFoodCandidates(foodContext) : [];
+      const foodSelectionTrace = (reviewed?: string[]) => foodContext
+        ? { foodGuideOrigin: reviewed?.length ? "agent_reviewed" : reviewed ? "agent_withheld" : foodCandidates.length ? "rules_fallback" : "withheld",
+          ...(reviewed ? { reviewedFoodCount: reviewed.length } : {}) }
+        : {};
       if (evidence.length > 500 || JSON.stringify(evidence).length > 80_000) return c.json({ error: "REPORT_CONTEXT_TOO_LARGE" }, 422);
-      const promptVersion = definition.reportAi ? `rule-${rule.id}-r${rule.revision}-schema4-prompt102-manager5` : "baseline-v102-manager5";
-      const fingerprint = ruleChecksum({ endpoint: "report-content", assessmentReference: binding.assessmentReference, resultReference: input.resultReference,
-        checksum: binding.checksum, promptVersion, facts: input.facts });
+      const baselineVersion = definition.reportAi ? `rule-${rule.id}-r${rule.revision}-schema4-prompt102-manager5` : "baseline-v102-manager5";
+      const approvedPromptFamily = `${baselineVersion}-approved-niq-`;
+      const promptVersion = approvedPresentation ? `${approvedPromptFamily}15` : baselineVersion;
+      const fingerprintFor = (version: string) => ruleChecksum({ endpoint: "report-content", assessmentReference: binding.assessmentReference, resultReference: input.resultReference,
+        checksum: binding.checksum, promptVersion: version, facts: input.facts });
+      const fingerprint = fingerprintFor(promptVersion);
       const reservation = await runStore.reserve({ clientId: identity.clientId, deploymentId: identity.deploymentId, assessmentReference: binding.assessmentReference,
         resultReference: input.resultReference, ruleVersionId: rule.id, checksum: binding.checksum, idempotencyKey: input.idempotencyKey,
-        fingerprint, model: provider?.model ?? REPORT_AI_ACTIVE_MODEL, promptVersion, schemaVersion: REPORT_AI_SCHEMA_VERSION });
+        fingerprint, model: provider?.model ?? REPORT_AI_ACTIVE_MODEL, promptVersion, schemaVersion: REPORT_AI_SCHEMA_VERSION },
+        // A persisted approved job can outlive a prompt revision. Recompute
+        // the earlier fingerprint from the exact same pinned source facts.
+        approvedPresentation && jobLease ? prior => prior.schemaVersion === REPORT_AI_SCHEMA_VERSION
+          && prior.promptVersion.startsWith(approvedPromptFamily) && prior.fingerprint === fingerprintFor(prior.promptVersion)
+          : undefined);
       if (reservation.status === "CONFLICT") return c.json({ error: "IDEMPOTENCY_CONFLICT" }, 409);
       if (reservation.status === "IN_PROGRESS") return c.json({ error: "REQUEST_IN_PROGRESS" }, 409);
       if (reservation.status === "DUPLICATE") return c.json(reservation.run.response as never);
       if (reservation.status !== "NEW") return c.json({ error: "REQUEST_IN_PROGRESS" }, 409);
       const runId = reservation.run.id;
       const attemptId = reservation.run.attemptId;
+      const lostAttempt = async () => {
+        if (jobLease?.signal?.aborted) await runStore.finish(runId, attemptId, "FAILED", null, "REPORT_WORKER_INTERRUPTED");
+        return c.json({ error: "REQUEST_IN_PROGRESS" }, 409);
+      };
       let assertLease = () => {};
       const recordTrace = async (stage: string, payload: unknown) => {
+        if (jobLease?.signal?.aborted) throw new ReportAttemptLost();
         let saved: boolean;
         try { saved = await traceStore.appendEvent(runId, attemptId, { stage, payload }); }
         catch { throw new ReportTraceError(); }
@@ -135,14 +159,18 @@ export function installReportAiRoutes(app: Hono, options: {
           resultReference: input.resultReference, ruleVersionId: rule.id, checksum: binding.checksum,
           classification: { id: classification.id, label: classification.label }, model: "rule-fallback",
           promptVersion, schemaVersion: REPORT_AI_SCHEMA_VERSION, generationMode: "RULE_FALLBACK" as const,
-          guidance: withReportProductImages(fallback.guidance, productCatalog), narrative: fallback.narrative, issues: [], omittedNarrativeFields: [] };
-        await recordTrace("run_complete", { status: "READY", generationMode: "RULE_FALLBACK" });
+          guidance: withReportProductImages(fallback.guidance, productCatalog), narrative: fallback.narrative,
+          ...(approvedPresentation ? { editorial: buildApprovedReportEditorial({ classification, evidence, narrative: fallback.narrative,
+            drugClassRows: fallback.guidance.approvedSections?.drugClassRows ?? [],
+            ...(foodContext ? { foodGuide: buildApprovedFoodGuide(foodContext) } : {}) }) } : {}),
+          issues: [], omittedNarrativeFields: [] };
+        await recordTrace("run_complete", { status: "READY", generationMode: "RULE_FALLBACK", ...foodSelectionTrace() });
         if (!await runStore.finish(runId, attemptId, "READY", response)) throw new ReportAttemptLost();
         return c.json(response);
       };
       try { await recordTrace("run_started", { promptVersion, schemaVersion: REPORT_AI_SCHEMA_VERSION, checksum: binding.checksum }); }
       catch (error) {
-        if (error instanceof ReportAttemptLost) return c.json({ error: "REQUEST_IN_PROGRESS" }, 409);
+        if (error instanceof ReportAttemptLost) return await lostAttempt();
         captureOperationalFailure("trace_storage", error);
         await runStore.finish(runId, attemptId, "FAILED", null, "REPORT_TRACE_UNAVAILABLE");
         return c.json({ error: "REPORT_TRACE_UNAVAILABLE", runId }, 503);
@@ -150,7 +178,7 @@ export function installReportAiRoutes(app: Hono, options: {
       if (allowFallback && (!provider || forceFallback)) {
         try { return await fallbackResponse({ code: forceFallback ? "REVIEW_RECOVERY" : "PROVIDER_NOT_CONFIGURED" }); }
         catch (error) {
-          if (error instanceof ReportAttemptLost) return c.json({ error: "REQUEST_IN_PROGRESS" }, 409);
+          if (error instanceof ReportAttemptLost) return await lostAttempt();
           const code = error instanceof ReportFallbackError || error instanceof ReportTraceError ? error.code : "REPORT_GENERATION_FAILED";
           captureOperationalFailure("report_generation", error);
           await runStore.finish(runId, attemptId, "FAILED", null, code);
@@ -158,9 +186,34 @@ export function installReportAiRoutes(app: Hono, options: {
         }
       }
       const { invoke, assertActive, stop } = createReportAgentWorkers({ provider: provider!, runStore, traceStore, runId, attemptId,
-        ...(jobLease ? { jobLease: { store: jobStore, ...jobLease } } : {}) });
+        ...(jobLease ? { jobLease: { store: jobStore, id: jobLease.id, attemptId: jobLease.attemptId },
+          ...(jobLease.signal ? { signal: jobLease.signal } : {}), resumeCompletedCalls: approvedPresentation } : {}) });
       assertLease = assertActive;
       try {
+        if (approvedPresentation) {
+          const baseline = buildDeterministicReportFallback({ facts: input.facts, classification, guidance, evidence });
+          const written = await writeApprovedReportNarrative({ invoke, evidence,
+            glossary: relevantReportGlossary(definition, evidence.map(row => row.text)),
+            baseline: baseline.narrative, drugClassRows: baseline.guidance.approvedSections?.drugClassRows ?? [],
+            foodCandidates, writerPrompt: aiConfig.writerPrompt, reviewerPrompt: aiConfig.reviewerPrompt });
+          if (!written) return await fallbackResponse({ code: "EDITORIAL_REVIEW_EXHAUSTED" });
+          const { patientPlan, clinicianManagement, foodApprovedIds, ...editorialNarrative } = written;
+          const editorial = await rankApprovedReportEditorial({ classification, evidence, narrative: editorialNarrative,
+            drugClassRows: baseline.guidance.approvedSections?.drugClassRows ?? [], ...(patientPlan ? { patientPlan } : {}),
+            ...(clinicianManagement ? { clinicianManagement } : {}),
+            ...(foodContext ? { foodGuide: buildApprovedFoodGuide(foodContext, foodApprovedIds) } : {}) }, invoke);
+          const response = { runId, status: "READY" as const, assessmentReference: binding.assessmentReference,
+            resultReference: input.resultReference, ruleVersionId: rule.id, checksum: binding.checksum,
+            classification: { id: classification.id, label: classification.label }, model: provider?.model ?? REPORT_AI_ACTIVE_MODEL,
+            promptVersion, schemaVersion: REPORT_AI_SCHEMA_VERSION, generationMode: "AGENT" as const,
+            guidance: withReportProductImages(baseline.guidance, productCatalog), narrative: editorialNarrative, editorial,
+            issues: [], omittedNarrativeFields: [] };
+          assertActive();
+          if (jobLease && !await jobStore.renew(jobLease.id, jobLease.attemptId)) throw new ReportAttemptLost();
+          await recordTrace("run_complete", { status: "READY", generationMode: "AGENT", ...foodSelectionTrace(foodApprovedIds) });
+          if (!await runStore.finish(runId, attemptId, "READY", response)) throw new ReportAttemptLost();
+          return c.json(response);
+        }
         const { status, narrative: approvedNarrative, issues, omittedNarrativeFields, interventionSummaries, sectionOrigins, targetResolutions } = await manageReportAgents({
           aiConfig, evidence, guidance, classification: { id: classification.id, label: classification.label }, invoke,
           sectionFallback: () => buildDeterministicReportFallback({ facts: input.facts,
@@ -187,10 +240,12 @@ export function installReportAiRoutes(app: Hono, options: {
         if (!await runStore.finish(runId, attemptId, status, response)) return c.json({ error: "REQUEST_IN_PROGRESS" }, 409);
         return c.json(response);
       } catch (error) {
-        if (error instanceof ReportAttemptLost) return c.json({ error: "REQUEST_IN_PROGRESS" }, 409);
+        if (error instanceof ReportAttemptLost || jobLease?.signal?.aborted) return await lostAttempt();
         // The rule fallback does not depend on a model-generated checklist.
         // Model planning failures use the same source checks as later failures.
-        if (allowFallback && !(error instanceof ReportFallbackError) && !(error instanceof ReportTraceError)) {
+        const retryProvider = approvedPresentation && jobLease && jobLease.attempts < MAX_REPORT_JOB_ATTEMPTS
+          && isTransientReportModelError(error);
+        if (allowFallback && !retryProvider && !(error instanceof ReportFallbackError) && !(error instanceof ReportTraceError)) {
           const code = error instanceof ReportModelError ? error.code : "REPORT_GENERATION_FAILED";
           try { return await fallbackResponse({ code }); }
           catch (fallbackError) { error = fallbackError; }
@@ -199,7 +254,7 @@ export function installReportAiRoutes(app: Hono, options: {
         if (!(error instanceof ReportTraceError)) {
           try { await recordTrace("run_failed", { code }); }
           catch (traceError) {
-            if (traceError instanceof ReportAttemptLost) return c.json({ error: "REQUEST_IN_PROGRESS" }, 409);
+            if (traceError instanceof ReportAttemptLost) return await lostAttempt();
           }
         }
         captureOperationalFailure("report_generation", error);
@@ -249,17 +304,20 @@ export function installReportAiRoutes(app: Hono, options: {
       ...(job.errorCode ? { errorCode: job.errorCode } : {}) });
   });
 
-  return async () => {
+  return async (signal?: AbortSignal) => {
+    if (signal?.aborted) return;
     const job = await jobStore.claim();
     if (!job || !job.attemptId) return;
     const context = { json: (value: unknown, status?: unknown) => Response.json(value, { status: typeof status === "number" ? status : 200 }) } as unknown as Context;
     try {
+      if (signal?.aborted) return;
       const recoveringReview = job.response !== null && typeof job.response === "object"
         && (job.response as { status?: unknown }).status === "REVIEW_REQUIRED";
       const input = recoveringReview ? { ...job.input,
         idempotencyKey: `auto-review-job:${ruleChecksum({ jobId: job.id, fingerprint: job.fingerprint })}` } : job.input;
       const result = await generateReport(context, job.identity, input, true,
-        { id: job.id, attemptId: job.attemptId }, recoveringReview);
+        { id: job.id, attemptId: job.attemptId, attempts: job.attempts, ...(signal ? { signal } : {}) }, recoveringReview);
+      if (signal?.aborted) return;
       const payload = await result.json() as Record<string, unknown>;
       const status = payload.status === "READY" && Array.isArray(payload.issues) && !payload.issues.length ? "READY" : "FAILED";
       if (status === "FAILED" && (result.status >= 500 || payload.error === "REQUEST_IN_PROGRESS")) {
@@ -274,8 +332,11 @@ export function installReportAiRoutes(app: Hono, options: {
       await jobStore.finish(job.id, job.attemptId, status, status === "FAILED" ? null : payload,
         status === "FAILED" ? String(payload.error ?? modelIssue ?? (payload.status === "REVIEW_REQUIRED" ? "AUTOMATIC_REVIEW_RECOVERY_FAILED" : "REPORT_GENERATION_FAILED")) : undefined);
     } catch (error) {
+      if (signal?.aborted) return;
       captureOperationalFailure("report_worker", error);
       await jobStore.retry(job.id, job.attemptId, "REPORT_GENERATION_FAILED");
+    } finally {
+      if (signal?.aborted) await jobStore.release(job.id, job.attemptId);
     }
   };
 }
