@@ -46,6 +46,7 @@ export type ReportGuidanceFacts = {
   riskCategoryId: string | null;
   treatmentTypeIds: string[];
   drugClassIds: string[];
+  coMorbidityIds?: readonly string[];
   /** Explicitly observed or clinician-confirmed toxicity row IDs; possible effects alone do not qualify. */
   confirmedToxicityIds: string[];
 };
@@ -64,11 +65,22 @@ export function resolveReportGuidance(definition: FinalAssessmentDefinition, fac
     .map(item => ({ id: item.id, label: item.label, guidance: item.guidance!.trim() }));
   const guidance = definition.reportGuidance;
   if (!guidance) return { nutrition: [], classGuidance, possibleToxicities: [], toxicity: [] };
-  // The current report consumes legacy guidance text. Structured targets will
-  // be resolved separately when the report supports their conditions.
-  const nutrition = guidance.nutrition.filter((rule): rule is ReportNutrition =>
-    rule.enabled && (rule.riskCategoryId === null || rule.riskCategoryId === facts.riskCategoryId)
-    && rule.coreStrategy !== undefined && rule.clinicalActions !== undefined);
+  const hasKidneyDisease = facts.coMorbidityIds?.includes("co_morbidities_kidney_disease");
+  const formatRange = ({ min, max }: { min: number; max: number }) => min === max ? String(min) : `${min}–${max}`;
+  const nutrition = guidance.nutrition
+    .filter(rule => rule.enabled && (rule.riskCategoryId === null || rule.riskCategoryId === facts.riskCategoryId))
+    .flatMap((rule): ReportNutrition[] => {
+      if (rule.targets) {
+        // Generic per-kg ranges cannot stand in for individual renal targets.
+        const { energy, protein } = rule.targets;
+        const clinicalActions = hasKidneyDisease
+          ? "Ask your care team to individualise your energy and protein targets."
+          : `Achieve energy: ${formatRange(energy)} kcal/kg/day\nAchieve protein: ${formatRange(protein)} g/kg/day`;
+        return [{ ...rule, coreStrategy: "", clinicalActions }];
+      }
+      const { coreStrategy, clinicalActions } = rule;
+      return coreStrategy !== undefined && clinicalActions !== undefined ? [{ ...rule, coreStrategy, clinicalActions }] : [];
+    });
   // Other is exclusive and only receives the generic nutrition tier.
   if (facts.drugClassIds.includes("other")) return { nutrition, classGuidance: [], possibleToxicities: [], toxicity: [] };
   const treatments = new Set(facts.treatmentTypeIds);

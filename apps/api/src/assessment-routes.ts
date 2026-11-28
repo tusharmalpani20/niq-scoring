@@ -81,6 +81,7 @@ export function installAssessmentRoutes(app: Hono, store: ScoringStore, authenti
         riskCategoryId: classification.id,
         treatmentTypeIds: parsed.data.treatmentTypeIds,
         drugClassIds: parsed.data.drugClassIds,
+        coMorbidityIds: parsed.data.coMorbidityIds ?? [],
         confirmedToxicityIds: parsed.data.confirmedToxicityIds,
       });
       const carePlan = resolveCarePlanGuidance(definition, {

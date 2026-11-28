@@ -9,7 +9,9 @@
     "./answers": "./src/rule-answers.ts",
     "./final-assessment": "./src/final-assessment-evaluator.ts",
     "./versioned": "./src/versioned-evaluator.ts",
-    "./face-scan-scoring": "./src/face-scan-scoring.ts"
+    "./face-scan-scoring": "./src/face-scan-scoring.ts",
+    "./cachexia": "./src/cachexia.ts",
+    "./weight-projection": "./src/weight-projection.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

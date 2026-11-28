@@ -73,9 +73,14 @@ describe("versioned report guidance", () => {
     expect(storedLowRisk?.proteinTargetNote).toBe(lowRisk.proteinTargetNote);
     expect(storedLowRisk).not.toHaveProperty("coreStrategy");
     expect(storedLowRisk).not.toHaveProperty("clinicalActions");
-    expect(resolveReportGuidance(saved, {
-      riskCategoryId: "low", treatmentTypeIds: [], drugClassIds: [], confirmedToxicityIds: [],
-    }).nutrition).toEqual([]);
+    const facts = { riskCategoryId: "low", treatmentTypeIds: [], drugClassIds: [], confirmedToxicityIds: [] };
+    expect(resolveReportGuidance(saved, facts).nutrition).toMatchObject([{
+      id: lowRisk.id,
+      coreStrategy: "",
+      clinicalActions: "Achieve energy: 25–30 kcal/kg/day\nAchieve protein: 1–1.2 g/kg/day",
+    }]);
+    const renal = resolveReportGuidance(saved, { ...facts, coMorbidityIds: ["co_morbidities_kidney_disease"] }).nutrition;
+    expect(renal).toMatchObject([{ clinicalActions: "Ask your care team to individualise your energy and protein targets." }]);
     expect(saved.reportGuidance?.nutrition.find(row => row.riskCategoryId === "high")?.coreStrategy).toBeDefined();
     expect(JSON.stringify(publicQuestionnaire(saved))).not.toContain("nonDialysisCkdProtein");
 

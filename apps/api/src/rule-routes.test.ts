@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { type RuleDefinition } from "@niq-scoring/contracts/rules";
 import { PROVISIONAL_SCORING_VERSION } from "@niq-scoring/contracts";
 import type { FinalAssessmentDefinition } from "@niq-scoring/contracts/final-assessment";
+import { publicQuestionnaire } from "@niq-scoring/contracts/rule-public";
 import { emptyToxicityGuidance, toxicityWorkbookRiskDots } from "@niq-scoring/contracts/toxicity-workbook";
 import { MemoryAdminAuthStore } from "./admin-auth-store";
 import { createApp } from "./app";
@@ -172,6 +173,102 @@ describe("rule management API", () => {
     expect(await rejected.json()).toMatchObject({ issues: expect.arrayContaining([
       expect.objectContaining({ message: "Reference 1 is missing from the list." }),
     ]) });
+  });
+  test("saves cycle guidance with a Day 7 nadir and rejects overlapping phase windows", async () => {
+    const { create, request } = setup();
+    const draft = await create("Cycle guidance", { template: "final_assessment" });
+    const definition = draft.definition as FinalAssessmentDefinition;
+    const cycleGuidance = {
+      guides: [{ days: 21 as const, overview: "Example cycle guidance.", phases: [
+        { label: "Hot zone" as const, startDay: 1, endDay: 5 },
+        { label: "Nadir" as const, startDay: 7, endDay: 14 },
+        { label: "Pre-cycle" as const, startDay: 15, endDay: 21 },
+      ], sections: [{ id: "taxanes", title: "Taxanes", panels: [{ heading: "Nadir\nD7–D14", guidance: "Watch for symptoms.\nKeep the original wording." }] }] }],
+      references: [{ id: "1", text: "Example cycle reference." }],
+    };
+    definition.carePlanGuidance!.cycleGuidance = cycleGuidance;
+    const saved = await request(`/${draft.id}`, "PUT", { revision: draft.revision, definition });
+    expect(saved.status).toBe(200);
+    const reopened = await (await request(`/${draft.id}`)).json() as RuleRecord;
+    expect(reopened.lifecycle).toBe("DRAFT");
+    expect((reopened.definition as FinalAssessmentDefinition).carePlanGuidance?.cycleGuidance).toEqual(cycleGuidance);
+
+    cycleGuidance.guides[0]!.phases[1]!.startDay = 5;
+    const invalid = await request(`/${draft.id}`, "PUT", { revision: reopened.revision, definition });
+    expect(invalid.status).toBe(400);
+  });
+  test("saves the Global GLIM BMI age bands with a mandatory six-month weight gate", async () => {
+    const { create, request } = setup();
+    const draft = await create("GLIM BMI rule", { template: "final_assessment" });
+    const definition = draft.definition as FinalAssessmentDefinition;
+    const glimBmi = {
+      population: "global" as const,
+      requiresSixMonthWeight: true as const,
+      ageCutoffYears: 70,
+      underAgeCutoff: { severeBelow: 18.5, normalFrom: 20 },
+      atOrAboveAgeCutoff: { severeBelow: 20, normalFrom: 22 },
+    };
+    definition.carePlanGuidance!.nutritionCalculations = { glimBmi };
+    const saved = await request(`/${draft.id}`, "PUT", { revision: draft.revision, definition });
+    expect(saved.status).toBe(200);
+    const reopened = await (await request(`/${draft.id}`)).json() as RuleRecord;
+    expect((reopened.definition as FinalAssessmentDefinition).carePlanGuidance?.nutritionCalculations?.glimBmi).toEqual(glimBmi);
+
+    const invalid = { ...definition, carePlanGuidance: { ...definition.carePlanGuidance,
+      nutritionCalculations: { glimBmi: { ...glimBmi, requiresSixMonthWeight: false } } } };
+    expect((await request(`/${draft.id}`, "PUT", { revision: reopened.revision, definition: invalid })).status).toBe(400);
+  });
+  test("saves cachexia beside GLIM and rejects reversed weight-loss cutoffs", async () => {
+    const { create, request } = setup();
+    const draft = await create("Cachexia rule", { template: "final_assessment" });
+    const definition = draft.definition as FinalAssessmentDefinition;
+    const cachexia = { requiresSixMonthWeight: true as const, noLossBand: "at_risk" as const, cachexiaFromPercent: 5, cachexiaThroughPercent: 10 };
+    const glimBmi = { population: "global" as const, requiresSixMonthWeight: true as const, ageCutoffYears: 70,
+      underAgeCutoff: { severeBelow: 18.5, normalFrom: 20 }, atOrAboveAgeCutoff: { severeBelow: 20, normalFrom: 22 } };
+    definition.carePlanGuidance!.nutritionCalculations = { glimBmi, cachexia };
+    expect((await request(`/${draft.id}`, "PUT", { revision: draft.revision, definition })).status).toBe(200);
+    const reopened = await (await request(`/${draft.id}`)).json() as RuleRecord;
+    expect((reopened.definition as FinalAssessmentDefinition).carePlanGuidance?.nutritionCalculations).toEqual({ glimBmi, cachexia });
+
+    cachexia.cachexiaFromPercent = 11;
+    expect((await request(`/${draft.id}`, "PUT", { revision: reopened.revision, definition })).status).toBe(400);
+  });
+  test("saves the two-week weight projection with a zero-loss outcome and requires all three answers", async () => {
+    const { create, request } = setup();
+    const draft = await create("Weight projection rule", { template: "final_assessment" });
+    const definition = draft.definition as FinalAssessmentDefinition;
+    const weightProjection = {
+      requiresCompleteInputs: true as const,
+      horizonDays: 14 as const,
+      triggers: { minimumTreatments: 2 as const, tumourTypeId: "tumour_type_metastatic_secondary" as const,
+        appetiteIds: ["appetite_status_reduced", "appetite_status_no_appetite"] as ["appetite_status_reduced", "appetite_status_no_appetite"] },
+      noFlagsLossPercent: 0 as const, oneFlagLossPercent: 2, multipleFlagsLossPercent: 5,
+    };
+    definition.carePlanGuidance!.nutritionCalculations = { weightProjection };
+    expect((await request(`/${draft.id}`, "PUT", { revision: draft.revision, definition })).status).toBe(200);
+    const reopened = await (await request(`/${draft.id}`)).json() as RuleRecord;
+    expect((reopened.definition as FinalAssessmentDefinition).carePlanGuidance?.nutritionCalculations?.weightProjection).toEqual(weightProjection);
+
+    const invalid = { ...definition, carePlanGuidance: { ...definition.carePlanGuidance,
+      nutritionCalculations: { weightProjection: { ...weightProjection, requiresCompleteInputs: false } } } };
+    expect((await request(`/${draft.id}`, "PUT", { revision: reopened.revision, definition: invalid })).status).toBe(400);
+  });
+  test("saves a versioned medical glossary without changing the public questionnaire", async () => {
+    const { create, request } = setup();
+    const draft = await create("Medical glossary", { template: "final_assessment" });
+    const definition = draft.definition as FinalAssessmentDefinition;
+    const questionnaire = publicQuestionnaire(definition);
+    const medicalGlossary = [{ id: "term_example", term: "Example term", definition: "A sample definition." }];
+    const updated = { ...definition, medicalGlossary };
+    expect((await request(`/${draft.id}`, "PUT", { revision: draft.revision, definition: updated })).status).toBe(200);
+    const reopened = await (await request(`/${draft.id}`)).json() as RuleRecord;
+    const saved = reopened.definition as FinalAssessmentDefinition;
+    expect(saved.medicalGlossary).toEqual(medicalGlossary);
+    expect(publicQuestionnaire(saved)).toEqual(questionnaire);
+
+    const duplicate = { ...updated, medicalGlossary: [...medicalGlossary,
+      { id: "term_duplicate", term: " example term ", definition: "Another sample definition." }] };
+    expect((await request(`/${draft.id}`, "PUT", { revision: reopened.revision, definition: duplicate })).status).toBe(400);
   });
   test("mutation responses include the recorded lifecycle history", async () => {
     const context = setup();

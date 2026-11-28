@@ -263,6 +263,26 @@ export const reportGuidanceSchema = z.object({
   }).strict()).max(500),
 }).strict();
 
+const medicalGlossaryEntrySchema = z.object({
+  id: ruleIdSchema,
+  term: label,
+  definition: z.string().trim().min(1, "Enter a definition.").max(4000),
+  source: sourceSchema.optional(),
+}).strict();
+
+export const medicalGlossarySchema = z.array(medicalGlossaryEntrySchema).max(300).superRefine((entries, context) => {
+  const ids = new Set<string>();
+  const terms = new Set<string>();
+  for (const [index, entry] of entries.entries()) {
+    const term = entry.term.toLowerCase();
+    if (ids.has(entry.id)) context.addIssue({ code: "custom", path: [index, "id"], message: "Each medical term needs a unique ID." });
+    if (terms.has(term)) context.addIssue({ code: "custom", path: [index, "term"], message: "This medical term already exists." });
+    ids.add(entry.id);
+    terms.add(term);
+  }
+});
+export type MedicalGlossaryEntry = z.infer<typeof medicalGlossaryEntrySchema>;
+
 export const finalAssessmentDefinitionSchema = z.object({
   formatVersion: z.literal(FINAL_ASSESSMENT_FORMAT_VERSION),
   profile: z.literal(FINAL_ASSESSMENT_PROFILE),
@@ -280,6 +300,7 @@ export const finalAssessmentDefinitionSchema = z.object({
   reportGuidance: reportGuidanceSchema.optional(),
   // Later guidance layers are optional so pinned historical versions keep their meaning.
   carePlanGuidance: carePlanGuidanceSchema.optional(),
+  medicalGlossary: medicalGlossarySchema.optional(),
   // Historical approved versions remain readable without AI configuration.
   reportAi: reportAiConfigSchema.optional(),
   riskCategories: z.array(finalRiskCategorySchema).min(1).max(20),
