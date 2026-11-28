@@ -2,6 +2,7 @@ import { closingReportSummary } from "./report-closing-summary";
 import { hasMatchedKidneyCondition, narrativeSchema, type ReportContentRequest, type ReportEvidence, type ReportNarrative, type CompleteReportNarrative, matchedReportPacket } from "./report-content";
 import { productExceptionActionText } from "@niq-scoring/contracts/product-guidance";
 import { markFallbackHighlight, selectActionHighlight } from "./report-highlights";
+import { approvedWorkbookWarnings } from "./report-approved-warnings";
 
 type Packet = ReturnType<typeof matchedReportPacket>;
 type Classification = { id: string; label: string };
@@ -163,11 +164,14 @@ export function buildDeterministicReportFallback(input: {
   }
 
   function consolidateRedFlags(rows: Array<{ id: string; text: string }>): Array<{ id: string; text: string }> {
+    const bloodInStool = /\b(?:blood in (?:the |your )?(?:stools?|diarrh(?:ea|oea))|bloody (?:stools?|diarrh(?:ea|oea)))\b/i;
+    const diarrheaWithFever = /\bdiarrh(?:ea|oea)\b.*\bfever\b/i;
     const groups = {
       // Merge only matching urgent rules. Glucose, blood pressure, thyroid,
       // and other contact thresholds keep their source urgency and wording.
       fever: rows.filter(row => /\b(?:temperature|fever|chills)\b/i.test(row.text)),
-      diarrhea: rows.filter(row => /\b\d+ or more (?:loose )?stools?\b|\bblood\b.*\b(?:diarrhea|stool)|\bdiarrhea\b.*\b(?:blood|fever)\b/i.test(row.text)),
+      diarrhea: rows.filter(row => /\b\d+ or more (?:loose )?stools?\b/i.test(row.text)
+        || bloodInStool.test(row.text) || diarrheaWithFever.test(row.text)),
       dizziness: rows.filter(row => /\bdizz(?:y|iness)\b/i.test(row.text) && /\b(?:diarrhea|loose stools?|\d+ or more stools?)\b/i.test(row.text)),
       intake: rows.filter(row => /\b(?:unable to eat or drink|unable to eat|unable to drink|white patches)\b/i.test(row.text)),
       dehydration: rows.filter(row => /\b(?:blood pressure medicines can cause very low blood pressure|contact your doctor early if .*blood pressure medicines)\b/i.test(row.text)),
@@ -186,9 +190,9 @@ export function buildDeterministicReportFallback(input: {
     if (groups.diarrhea.length) {
       const sources = groups.diarrhea.map(item => item.text).join(" ");
       const threshold = sources.match(/\b(\d+) or more (?:loose )?stools?(?: above (?:your )?(?:usual )?baseline)?\b/i)?.[1];
-      const triggers = [threshold ? `${threshold} or more loose stools above your usual baseline` : "worsening diarrhea",
-        /\bblood\b/i.test(sources) ? "blood in the stool" : "",
-        /\bfever\b/i.test(sources) ? "diarrhea with fever" : ""].filter(Boolean);
+      const triggers = [threshold ? `${threshold} or more loose stools above your usual baseline` : "",
+        bloodInStool.test(sources) ? "blood in the stool" : "",
+        diarrheaWithFever.test(sources) ? "diarrhea with fever" : ""].filter(Boolean);
       add(groups.diarrhea, `Contact your oncologist immediately for ${triggers.join(", or ")}.`);
     }
     const dizzinessOnly = groups.dizziness.filter(row => !/\b(?:oncologist|oncology) immediately\b/i.test(row.text));
@@ -214,11 +218,33 @@ export function buildDeterministicReportFallback(input: {
   }
 
   function symptomTerms(text: string): string[] {
-    const terms: string[] = [];
-    if (/mouth|mucositis/i.test(text)) terms.push("mouth sores");
-    if (/diarrh|loose stool/i.test(text)) terms.push("diarrhea");
-    if (/nausea|vomit/i.test(text)) terms.push("nausea");
-    return terms;
+    const patterns = [
+      ["mucositis", /\b(?:mouth (?:sores?|ulcers?)|mucositis|stomatitis)\b/i],
+      ["dry_mouth", /\b(?:dry mouth|xerostomia)\b/i],
+      ["diarrhoea", /\b(?:diarrh(?:ea|oea)|loose stools?)\b/i],
+      ["nausea", /\bnausea\b/i],
+      ["vomiting", /\bvomit(?:ing|s)?\b/i],
+      ["constipation", /\bconstipation\b/i],
+      ["dysphagia", /\b(?:dysphagia|problems while swallowing|difficulty swallowing)\b/i],
+      ["taste_changes", /\b(?:taste changes?|dysgeusia|taste funny|no taste)\b/i],
+      ["fatigue", /\bfatigue\b/i],
+      ["appetite", /\b(?:decreased appetite|loss of appetite|no appetite|anorexia)\b/i],
+      ["muscle_loss", /\bmuscle loss\b/i],
+      ["early_satiety", /\b(?:early satiety|feel full quickly)\b/i],
+      ["acidity_reflux", /\b(?:acidity|reflux|heartburn)\b/i],
+      ["bloating", /\bbloating\b/i],
+    ] as const;
+    return patterns.flatMap(([key, pattern]) => pattern.test(text) ? [key] : []);
+  }
+
+  function reportedFactsFor(row: Packet["possibleToxicities"][number]) {
+    const effectTerms = symptomTerms(row.expectedToxicity);
+    return evidence.filter(item => {
+      if (item.id === `fact:clinician_toxicity_${row.id}`) return true;
+      if (!/^fact:assessment_(?:gastrointestinal|dietary)_symptoms_/i.test(item.id)) return false;
+      const label = item.text.match(/^Assessment records [^:]+:\s*(.*?)\. This does not establish a treatment cause\.$/i)?.[1];
+      return Boolean(label && symptomTerms(label).some(term => effectTerms.includes(term)));
+    });
   }
   // A possible class-and-treatment effect is not a symptom reported by this
   // patient. Keep each matched intervention intact in its own conditional card.
@@ -231,11 +257,9 @@ export function buildDeterministicReportFallback(input: {
     if (!row.expectedToxicity.trim()) throw new ReportFallbackError("FALLBACK_SOURCE_INCOMPLETE");
     const intervention = [...possibleSafety.advice, ...possibleSafety.foodSafety, ...possibleSafety.redFlags, ...possibleSafety.monitoring]
       .filter(item => item.id === id).map(item => item.text).join(" ");
-    const symptomMatches = evidence.some(item => item.id.startsWith("fact:assessment_")
-      && symptomTerms(item.text).some(term => symptomTerms(row.expectedToxicity).includes(term)));
     // Shared sections do not replace the care needed to understand this card.
     const care = intervention || makeReadable(row.nutritionalInterventions, "advice");
-    const summary = patientLanguage(symptomMatches ? care : `If this effect occurs, follow this guidance. ${care}`);
+    const summary = patientLanguage(!guidance.approvedSections && reportedFactsFor(row).length ? care : `If this effect occurs, follow this guidance. ${care}`);
     // Prefer an action from the matched recommendation itself. The conditional
     // lead is only the fallback when the approved source has no action verb.
     const highlight = selectActionHighlight(intervention) ?? selectActionHighlight(summary);
@@ -262,12 +286,27 @@ export function buildDeterministicReportFallback(input: {
         "Use the energy and protein targets for your nutritional status.") }));
   const reportedEffectRows = guidance.toxicityInterventions.map(row => ({ id: `rule:toxicity:${row.id}`,
     text: `${facts.confirmedToxicityIds.includes(row.id) ? "Clinician-confirmed effect" : "Reported effect"}: ${row.expectedToxicity}. ${requireSource(`rule:toxicity:${row.id}`, row.nutritionalInterventions)}` }));
-  const reportedCandidateRows = guidance.possibleToxicities.filter(row => evidence.some(item => item.id.startsWith("fact:assessment_")
-    && symptomTerms(item.text).some(term => symptomTerms(row.expectedToxicity).includes(term))))
-    .map(row => ({ id: `possible:toxicity:${row.id}`,
-      text: possibleSafety.advice.filter(item => item.id === `possible:toxicity:${row.id}`).map(item => item.text).join(" ") }));
+  const reportedCandidateRows = guidance.possibleToxicities.flatMap(row => {
+    const reported = reportedFactsFor(row);
+    if (!reported.length) return [];
+    const id = `possible:toxicity:${row.id}`;
+    const reportedTerms = new Set(reported.flatMap(item => symptomTerms(item.text)));
+    const unreportedTerms = new Set(symptomTerms(row.expectedToxicity).filter(term => !reportedTerms.has(term)));
+    const text = possibleSafety.advice.filter(item => {
+      if (item.id !== id) return false;
+      const terms = symptomTerms(item.text);
+      return !terms.some(term => unreportedTerms.has(term)) || terms.some(term => reportedTerms.has(term));
+    }).map(item => item.text).join(" ");
+    return [{ id: [id, ...reported.map(item => item.id)].join(" "), text }];
+  });
   const partitions = partition([...nutritionRows, ...treatmentRows, ...conditionRows, ...reportedEffectRows,
     ...guidance.possibleToxicities.map(row => ({ id: `possible:toxicity:${row.id}`, text: row.nutritionalInterventions }))]);
+  const workbookRows = guidance.approvedSections?.drugClassRows ?? [];
+  const workbookWarningSources = new Set(workbookRows.map(row => `possible:toxicity:${row.id}`));
+  const workbookWarnings = approvedWorkbookWarnings(workbookRows, evidenceIds);
+  const otherWarnings = part(consolidateRedFlags(partitions.redFlags.filter(row => !workbookWarningSources.has(row.id))));
+  const warningText = [otherWarnings.text, ...workbookWarnings.map(row => row.text)].filter(Boolean).join("\n");
+  const warningEvidenceIds = [...new Set([...otherWarnings.evidenceIds, ...workbookWarnings.flatMap(row => row.evidenceIds)])];
   const nutritionContent = partition(nutritionRows).advice;
   const treatmentContent = partition(treatmentRows).advice;
   const conditionContent = partition(conditionRows).advice.filter(row => !/choose a diabetes-appropriate supplement/i.test(row.text));
@@ -363,7 +402,7 @@ export function buildDeterministicReportFallback(input: {
     conditionAdvice: part(deduplicatedConditionContent),
     effectsAdvice: part(effectContent),
     foodSafetyAdvice: part(partitions.foodSafety),
-    redFlagsAdvice: part(consolidateRedFlags(partitions.redFlags)),
+    redFlagsAdvice: { text: warningText, evidenceIds: warningEvidenceIds },
   };
   for (const field of Object.keys(narrative) as Array<keyof CompleteReportNarrative>)
     narrative[field].text = markFallbackHighlight(field, narrative[field].text);

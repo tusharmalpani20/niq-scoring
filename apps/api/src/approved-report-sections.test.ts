@@ -1,0 +1,395 @@
+import { expect, test } from "bun:test";
+import { createFinalAssessmentTemplate } from "@niq-scoring/contracts/final-assessment-template";
+import { emptyToxicityGuidance, TOXICITY_WORKBOOK_STATUSES } from "@niq-scoring/contracts/toxicity-workbook";
+import { eligibleClinicianToxicityOptions, matchedReportPacket, reportContentRequestSchema, reportEvidence, validateReportFacts } from "./report-content";
+import { buildDeterministicReportFallback } from "./report-fallback";
+
+const chemotherapy = "current_cancer_treatment_chemotherapy";
+const kidneyDisease = "co_morbidities_kidney_disease";
+const date = "2026-11-28";
+const kidneyFluidNote = "Fluid recommendations will be as per the nephrologist’s advice.";
+
+function fixture() {
+  const definition = createFinalAssessmentTemplate("Approved report");
+  definition.reportGuidance!.nutrition.find(row => row.riskCategoryId === "moderate")!.targets = {
+    energy: { min: 30, max: 35 }, protein: { min: 1.2, max: 1.5 }, fluids: { min: 30, max: 35 },
+  };
+  definition.reportGuidance!.nutritionTargetExceptions = {
+    adjustedWeight: { minimumBmi: 30, idealWeightBmi: 25, weightDifferenceFactor: 0.25 },
+    kidneyFluidNote,
+    fluidRestrictionNote: "Does not apply to patients with a fluid restriction.",
+    kidneyProteinRules: [
+      { dialysisStatusId: "haemodialysis", protein: { min: 1.2, max: 1.5 } },
+      { dialysisStatusId: "not_on_dialysis", ckdStages: { minStage: 3, maxStage: 5 }, protein: { min: 0.8, max: 1 } },
+    ],
+  };
+  definition.carePlanGuidance!.nutritionCalculations = {
+    glimBmi: {
+      population: "global", requiresSixMonthWeight: true, ageCutoffYears: 70,
+      underAgeCutoff: { severeBelow: 18.5, normalFrom: 20 },
+      atOrAboveAgeCutoff: { severeBelow: 20, normalFrom: 22 },
+    },
+    cachexia: { requiresSixMonthWeight: true, noLossBand: "at_risk", cachexiaFromPercent: 5, cachexiaThroughPercent: 10 },
+    weightProjection: {
+      requiresCompleteInputs: true, horizonDays: 14,
+      triggers: {
+        minimumTreatments: 2, tumourTypeId: "tumour_type_metastatic_secondary",
+        appetiteIds: ["appetite_status_reduced", "appetite_status_no_appetite"],
+      }, noFlagsLossPercent: 0, oneFlagLossPercent: 2, multipleFlagsLossPercent: 5,
+    },
+  };
+  definition.carePlanGuidance!.cycleGuidance = {
+    guides: [{
+      days: 21, overview: "Timing varies with the treatment schedule. Carboplatin can affect platelets. Immune-related effects can occur at any time.",
+      phases: [{ label: "Hot zone", startDay: 1, endDay: 6 }, { label: "Nadir", startDay: 7, endDay: 14 }],
+      sections: [
+        { id: "taxanes", title: "1. Taxanes (paclitaxel, docetaxel)",
+          panels: [
+            { heading: "Pre-cycle", guidance: "Toxicities: Steroid-premedication hyperglycaemia (D0–2)" },
+            { heading: "Hot zone", guidance: "TOXICITIES / WATCH\nFluid retention (docetaxel), acute nausea (peak D1–3), taste change, extended effect (D25)" },
+            { heading: "Nadir", guidance: "Toxicities: mucositis, fluid retention (docetaxel)" },
+          ] },
+        { id: "parp_inhibitors", title: "PARP inhibitors",
+          panels: [{ heading: "Nadir", guidance: "Different class." }] },
+      ],
+    }],
+    references: [{ id: "1", text: "Cycle source 1" }],
+  };
+  const workbook = emptyToxicityGuidance();
+  const variants = Object.fromEntries(TOXICITY_WORKBOOK_STATUSES.map(status => [status, {
+    intervention: `Saved guidance for ${status}.`, escalation: "Report severe symptoms promptly.",
+    actionOwner: "ONCOLOGIST: review", rationale: "This may reduce oral intake.", referenceIds: ["1"],
+  }])) as (typeof workbook.rules)[number]["variants"];
+  workbook.references = [{ id: "1", text: "Drug source 1" }, { id: "2", text: "Unmatched reference" }];
+  workbook.rules = [
+    { row: 5, classId: "taxanes", classLabel: "Taxanes", effect: "Mucositis", risk: { frequencyPoints: 3, intakeImpactPoints: 3 },
+      variants, treatmentTypeId: chemotherapy },
+    { row: 20, classId: "taxanes", classLabel: "Taxanes", effect: "Pemetrexed protocol premedication", risk: null,
+      variants, treatmentTypeId: chemotherapy },
+    { row: 97, classId: null, classLabel: "All cytotoxic chemotherapy", effect: "Neutropenia", risk: null,
+      variants, treatmentTypeId: chemotherapy },
+  ];
+  definition.reportGuidance!.toxicityWorkbook = workbook;
+  const facts = reportContentRequestSchema.parse({
+    reportFormat: "approved_niq", assessmentReference: "synthetic", resultReference: "test-result", idempotencyKey: "test-request",
+    facts: {
+      reviewedScore: 21, drugClassIds: ["taxanes"], treatmentTypeIds: [chemotherapy], confirmedToxicityIds: [],
+      ageYears: 70, bmi: 21, heightCm: 163, weightSixMonthsKg: 62, cycleDays: 21,
+      tumourTypeIds: ["tumour_type_solid", "tumour_type_metastatic_secondary"],
+      assessmentAnswers: { current_weight_kg: 56, appetite_status: "appetite_status_reduced" },
+      assessmentDate: date, observations: [],
+    },
+  }).facts;
+  return { definition, facts };
+}
+
+test("the approved report matches the selected cycle and workbook variant, with stable linked sources", () => {
+  const { definition, facts } = fixture();
+  const packet = matchedReportPacket(definition, facts, "moderate", date, [], "approved_niq");
+  expect(packet.approvedSections).toMatchObject({
+    version: 1,
+    cycle: { days: 21, phases: [{ label: "Hot zone", endDay: 6 }, { label: "Nadir", startDay: 7 }],
+      overview: "Timing varies with the treatment schedule. Immune-related effects can occur at any time.",
+      sections: [{ title: "Taxanes", panels: expect.arrayContaining([{ heading: "Nadir", guidance: "Toxicities: mucositis" }]) }],
+      windows: [
+        { label: "Steroid-premedication hyperglycaemia", startDay: 0, endDay: 2, phase: "Pre-cycle", classLabel: "Taxanes" },
+        { label: "Acute nausea", startDay: 1, endDay: 3, phase: "Hot zone", classLabel: "Taxanes" },
+        { label: "Taste change", startDay: 1, endDay: 6, phase: "Hot zone", classLabel: "Taxanes" },
+        { label: "Mucositis", startDay: 7, endDay: 14, phase: "Nadir", classLabel: "Taxanes" },
+      ] },
+    drugClassRows: [
+      { id: "workbook_5", classId: "taxanes", riskDots: 3, intervention: "Saved guidance for moderately_nourished.", referenceIds: ["drug:1"] },
+      { id: "workbook_97", classId: null, effect: "Neutropenia", referenceIds: ["drug:1"] },
+    ],
+    references: [{ id: "drug:1", text: "Drug source 1" }, { id: "cycle:1", text: "Cycle source 1" }],
+  });
+  expect(packet.possibleToxicities.map(row => row.id)).toEqual(["workbook_5", "workbook_97"]);
+  expect(packet.toxicityInterventions).toEqual([]);
+  expect(eligibleClinicianToxicityOptions(definition, [chemotherapy], ["taxanes"]).map(row => row.id))
+    .toEqual(["workbook_5", "workbook_97"]);
+  expect(validateReportFacts(definition, { ...facts, confirmedToxicityIds: ["workbook_5"] })).toBe(true);
+  expect(validateReportFacts(definition, { ...facts, confirmedToxicityIds: ["workbook_20"] })).toBe(false);
+  expect(reportEvidence(definition, facts, { id: "moderate", label: "Moderate" }, packet).find(row => row.id === "possible:toxicity:workbook_5")?.text)
+    .toContain("candidate: Mucositis");
+  expect(matchedReportPacket(definition, { ...facts, drugClassIds: ["other"] }, "moderate", date, [], "approved_niq").possibleToxicities).toEqual([]);
+});
+
+test("the approved calculations use recorded inputs and leave missing, ineligible and stage-sensitive results absent", () => {
+  const { definition, facts } = fixture();
+  const result = matchedReportPacket(definition, facts, "moderate", date, [], "approved_niq").approvedSections;
+  expect(result).toMatchObject({
+    nutritionTargets: { energy: { perDay: { min: 1680, max: 1960 } }, weightBasis: "actual" },
+    glimBmi: { band: "moderate_low_bmi", ageYears: 70 },
+    cachexia: { band: "cachexia" },
+    weightProjection: { horizonDays: 14, lossPercent: 5, baselineWeightKg: 56, projectedWeightKg: 53.2 },
+  });
+  const renal = { ...facts, coMorbidityIds: [kidneyDisease], kidneyDiseaseTypeId: "ckd" as const };
+  const unspecifiedStage = matchedReportPacket(definition, { ...renal, dialysisStatusId: "not_on_dialysis" }, "moderate", date, [], "approved_niq").approvedSections?.nutritionTargets;
+  expect(unspecifiedStage?.energy?.perDay).toEqual({ min: 1680, max: 1960 });
+  expect(unspecifiedStage).not.toHaveProperty("protein");
+  expect(unspecifiedStage).not.toHaveProperty("fluid");
+  expect(unspecifiedStage?.notes).toContain(kidneyFluidNote);
+  const dialysis = matchedReportPacket(definition, { ...renal, dialysisStatusId: "haemodialysis" }, "moderate", date, [], "approved_niq").approvedSections?.nutritionTargets;
+  expect(dialysis?.protein?.perDay).toEqual({ min: 67.2, max: 84 });
+  const incomplete = matchedReportPacket(definition, { ...facts, weightSixMonthsKg: undefined, tumourTypeIds: undefined, cycleDays: undefined }, "moderate", date, [], "approved_niq").approvedSections;
+  expect(incomplete).not.toHaveProperty("glimBmi");
+  expect(incomplete).not.toHaveProperty("cachexia");
+  expect(incomplete).not.toHaveProperty("weightProjection");
+  expect(incomplete).not.toHaveProperty("cycle");
+});
+
+test("cardiac fluid guidance withholds the default range and retains the kidney-specific rules when both apply", () => {
+  const { definition, facts } = fixture();
+  const cardiac = "co_morbidities_cardiac_disease";
+  const targets = (coMorbidityIds: string[]) => matchedReportPacket(definition,
+    { ...facts, coMorbidityIds, dialysisStatusId: "haemodialysis" }, "moderate", date, [], "approved_niq"
+  ).approvedSections?.nutritionTargets;
+  const general = targets([]);
+  expect(general?.fluid?.perDay).toEqual({ min: 1680, max: 1960 });
+  const cardiacTargets = targets([cardiac]);
+  expect(cardiacTargets?.fluid).toBeUndefined();
+  expect(cardiacTargets?.energy).toEqual(general?.energy);
+  expect(cardiacTargets?.protein).toEqual(general?.protein);
+  expect(cardiacTargets?.notes).toEqual(["Sodium and fluid advice is individualised and set with the oncologist or cardiologist."]);
+  expect(targets([cardiac, kidneyDisease])).toEqual(targets([kidneyDisease]));
+});
+
+test("cycle actions use the recorded guide and the matching workbook class, preserving escalation timing", () => {
+  const { definition, facts } = fixture();
+  const workbook = definition.reportGuidance!.toxicityWorkbook!;
+  const taxanes = workbook.rules[0]!;
+  const allClasses = workbook.rules.find(row => row.row === 97)!;
+  const variant = (intervention: string, escalation = "") => ({
+    ...taxanes.variants, moderately_nourished: { ...taxanes.variants.moderately_nourished, intervention, escalation },
+  });
+  workbook.rules.push({
+    ...taxanes, row: 10, effect: "Nausea · vomiting",
+    variants: variant("• Antiemetic prophylaxis follows emetic risk and is prescribed by the oncologist.\n• Small, frequent, bland meals."),
+  });
+  allClasses.variants = variant("• Follow standard food-safety practice (hand hygiene, thoroughly cooked food, safe storage).",
+    "• RED FLAG: Fever of 100°F or above: consult the oncologist immediately for treatment.");
+  const guide = definition.carePlanGuidance!.cycleGuidance!.guides[0]!;
+  guide.phases.push({ label: "Pre-cycle", startDay: 15, endDay: 21 });
+  guide.sections[0]!.panels[2]!.guidance = "Toxicities: Mucositis, neutropenia";
+  const getCycle = (input = facts) => matchedReportPacket(definition, input, "moderate", date, [], "approved_niq").approvedSections?.cycle;
+  expect(getCycle()?.actions).toEqual([
+    { phase: "Pre-cycle", label: "Nausea prevention", text: "Antiemetic prophylaxis follows emetic risk and is prescribed by the oncologist.", referenceIds: ["drug:1"] },
+    { phase: "Hot zone", label: "If nausea occurs", text: "Small, frequent, bland meals.", referenceIds: ["drug:1"] },
+    { phase: "Nadir", label: "Food safety", text: "Follow standard food-safety practice (hand hygiene, thoroughly cooked food, safe storage).", referenceIds: ["drug:1"] },
+    { phase: "Nadir", label: "Fever at any time", text: "Fever of 100°F or above: consult the oncologist immediately for treatment.", referenceIds: ["drug:1"] },
+  ]);
+  expect(getCycle({ ...facts, cycleDays: undefined })).toBeUndefined();
+  expect(getCycle({ ...facts, cycleDays: 14 })).toBeUndefined();
+  expect(getCycle({ ...facts, drugClassIds: ["other"] })).toBeUndefined();
+  expect(getCycle({ ...facts, drugClassIds: [] })?.actions).toBeUndefined();
+  for (const [days, nadirStart, nadirEnd] of [[14, 6, 10], [28, 7, 14]] as const) {
+    definition.carePlanGuidance!.cycleGuidance!.guides.push({
+      ...guide, days, phases: [
+        { label: "Hot zone", startDay: 1, endDay: nadirStart - 1 },
+        { label: "Nadir", startDay: nadirStart, endDay: nadirEnd },
+        ...(days === 28 ? [{ label: "Recovery" as const, startDay: 15, endDay: 21 }] : []),
+        { label: "Pre-cycle", startDay: days === 28 ? 22 : 11, endDay: days },
+      ],
+      sections: [{ ...guide.sections[0]!, panels: [...guide.sections[0]!.panels,
+        { heading: "Recovery", guidance: "Gradual recovery of blood counts; monitor persistent toxicities." }] }],
+    });
+    const selected = getCycle({ ...facts, cycleDays: days });
+    expect(selected?.days).toBe(days);
+    expect(selected?.phases.find(phase => phase.label === "Nadir")?.startDay).toBe(nadirStart);
+    expect(selected?.actions?.find(action => action.phase === "Recovery")?.text)
+      .toBe(days === 28 ? "Monitor persistent toxicities." : undefined);
+  }
+});
+
+test("cycle guidance retains a class-wide hydration check and preserves a named drug qualifier on its lab list", () => {
+  const { definition, facts } = fixture();
+  const cycle = definition.carePlanGuidance!.cycleGuidance!.guides[0]!;
+  cycle.sections[0]!.panels[0]!.guidance = "Toxicities: Hydration status; baseline Mg, K and creatinine (cisplatin)";
+  const section = matchedReportPacket(definition, facts, "moderate", date, [], "approved_niq").approvedSections?.cycle;
+  expect(section?.sections[0]?.panels[0]?.guidance).toBe("Toxicities: Hydration status");
+});
+
+test("Monitor shows the matched nutrition steps and timing without importing unapproved sample thresholds", () => {
+  const { definition, facts } = fixture();
+  const workbook = definition.reportGuidance!.toxicityWorkbook!;
+  const variants = (intervention: string, escalation: string) => Object.fromEntries(
+    TOXICITY_WORKBOOK_STATUSES.map(status => [status, {
+      intervention, escalation, actionOwner: "ONCOLOGIST: review", rationale: "", referenceIds: ["1"],
+    }]),
+  ) as (typeof workbook.rules)[number]["variants"];
+  workbook.rules.push(
+    { row: 98, classId: null, classLabel: "All cytotoxic classes", effect: "Reduced intake · weight loss",
+      risk: null, treatmentTypeId: chemotherapy,
+      variants: variants("• Stepwise: dietary counselling and an enriched diet, then medical nutrition, then enteral nutrition if oral intake remains inadequate.",
+        "• Intake below 50% of requirement for more than 1 week, or 50–75% for more than 2 weeks: medical nutrition indicated.\n• Weight loss of 5% or more within 6 months (GLIM threshold).") },
+    { row: 6, classId: "taxanes", classLabel: "Taxanes", effect: "Fluid retention", risk: null, treatmentTypeId: chemotherapy,
+      variants: variants("• Daily morning weight on the same scale.\n• Sodium and fluid advice is individualised and set with the oncologist or cardiologist.\n• Assess intake and muscle mass, not weight alone.", "") },
+    { row: 7, classId: "taxanes", classLabel: "Taxanes", effect: "Steroid-premedication hyperglycaemia", risk: null, treatmentTypeId: chemotherapy,
+      variants: variants("• Glucose monitoring and any glucose-lowering treatment as directed by the oncologist.",
+        "• Glucose above the target set by the oncologist, or thirst, frequent urination, blurred vision or vomiting.") },
+    { row: 14, classId: "platinum_agents", classLabel: "Platinum agents", effect: "Nephrotoxicity", risk: null, treatmentTypeId: chemotherapy,
+      variants: variants("• Use the plan set by the oncologist.", "• Serum creatinine rise of 0.3 mg/dL or more within 48 hours, reduced urine output or new oedema.") },
+  );
+  workbook.rules[0]!.variants = variants("• Monitor dietary intake and body weight, with dietitian review during each treatment cycle.", "");
+  const monitor = matchedReportPacket(definition, facts, "moderate", date, [], "approved_niq").approvedSections?.monitoring;
+  expect(monitor?.steps.map(step => step.key)).toEqual(["counselling", "oral", "enteral"]);
+  expect(monitor?.steps[1]).toMatchObject({
+    trigger: "Intake below 50% of requirement for more than 1 week, or 50–75% for more than 2 weeks: medical nutrition indicated.",
+    referenceIds: ["drug:1"],
+  });
+  expect(monitor?.steps[2]).toMatchObject({ trigger: "If oral intake remains inadequate." });
+  expect(monitor?.measurements).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: "weight", followUp: expect.stringContaining("Daily morning weight") }),
+    expect.objectContaining({ id: "intake", followUp: expect.stringContaining("each treatment cycle"), trigger: monitor?.steps[1]?.trigger }),
+    expect.objectContaining({ id: "muscle_mass" }),
+    expect.objectContaining({ id: "glucose", trigger: expect.stringContaining("target set by the oncologist") }),
+  ]));
+  expect(JSON.stringify(monitor)).not.toMatch(/creatinine|parenteral|below 60%|before cycle 2|250 mg/i);
+  expect(monitor?.checklist).toContainEqual({ id: "fluid_sodium", label: "Confirm sodium and fluid advice with the oncologist or cardiologist." });
+  const other = matchedReportPacket(definition, { ...facts, drugClassIds: ["other"], treatmentTypeIds: [] },
+    "moderate", date, [], "approved_niq").approvedSections;
+  expect(other?.monitoring?.steps ?? []).toEqual([]);
+  expect(other?.monitoring?.measurements ?? []).toEqual([]);
+});
+
+test("the approved EON phase map uses the selected cart and enabled treatment plans for its nutritional status", () => {
+  const { definition, facts } = fixture();
+  const assessment = { ...facts, treatmentStatusId: "treatment_status_newly_diagnosed", cancerTypeId: "cancer_1",
+    plannedTreatmentStartDate: "2026-12-06" };
+  const packet = (recorded = assessment) => matchedReportPacket(definition, recorded, "moderate", date, [], "approved_niq");
+  expect(packet().approvedSections?.productPhaseMap).toEqual({
+    commonProducts: ["Es-Invigour"],
+    phases: [
+      { stage: "pre_conditioning", products: ["Es Fortitude Nourish"], duration: "You can start these supplements 15 days before your treatment." },
+      { stage: "during_treatment", products: ["Es Fortitude Protect"], duration: "Minimum 90 days during treatment" },
+      { stage: "post_treatment", products: ["Es Fortitude Recover"], duration: "365 days or more after treatment" },
+    ],
+  });
+  const pancreatic = packet({ ...assessment, cancerTypeId: "cancer_6" }).approvedSections?.productPhaseMap;
+  expect(pancreatic?.phases[0]?.products).toEqual([]);
+  expect(packet({ ...assessment, drugClassIds: ["other"] }).approvedSections?.productPhaseMap).toBeUndefined();
+  definition.carePlanGuidance!.products.plans.find(row => row.stage === "post_treatment" && row.nutritionalStatus === "moderately_nourished")!.enabled = false;
+  const partial = packet().approvedSections?.productPhaseMap;
+  expect(partial?.commonProducts).toEqual([]);
+  expect(partial?.phases.map(row => row.stage)).toEqual(["pre_conditioning", "during_treatment"]);
+});
+
+test("the approved report passes through saved supplement wording and blank calcium fields", () => {
+  const { definition, facts } = fixture();
+  const before = matchedReportPacket(definition, facts, "moderate", date, [], "approved_niq");
+  expect(before.approvedSections?.otherSupplements).toBeUndefined();
+  const saved = {
+    entries: [
+      { id: "b12", nutrient: "Vitamin B12", reason: "Saved reason.", action: "Saved action.", referenceIds: ["ref_13"] },
+      { id: "calcium", nutrient: "Calcium", referenceIds: [] },
+    ],
+    references: [{ id: "ref_13", number: "13", text: "Saved micronutrient reference." }],
+  };
+  definition.carePlanGuidance!.otherSupplements = saved;
+  expect(matchedReportPacket(definition, facts, "moderate", date, [], "approved_niq").approvedSections?.otherSupplements).toEqual(saved);
+  expect(matchedReportPacket(definition, facts, "moderate", date).approvedSections).toBeUndefined();
+});
+
+test("ideal-body-weight adjustment uses the measured height and the selected risk band", () => {
+  const { definition, facts } = fixture();
+  const adjusted = { ...facts, heightCm: 160, bmi: undefined, assessmentAnswers: { current_weight_kg: 100 } };
+  const targets = matchedReportPacket(definition, adjusted, "moderate", date, [], "approved_niq").approvedSections?.nutritionTargets;
+  expect(targets).toMatchObject({
+    weightKg: 73, weightBasis: "adjusted",
+    energy: { perDay: { min: 2190, max: 2555 } }, protein: { perDay: { min: 87.6, max: 109.5 } },
+  });
+  const withoutHeight = matchedReportPacket(definition, { ...adjusted, bmi: 39.1, heightCm: undefined }, "moderate", date, [], "approved_niq");
+  expect(withoutHeight.approvedSections).not.toHaveProperty("nutritionTargets");
+});
+
+test("reported fallback advice cites the exact matched symptom and its class source", () => {
+  const { definition, facts } = fixture();
+  const classification = { id: "moderate", label: "Moderate risk" };
+  const result = (symptomId: string) => {
+    const recorded = { ...facts, assessmentAnswers: { ...facts.assessmentAnswers, dietary_symptoms: [symptomId] } };
+    const guidance = matchedReportPacket(definition, recorded, classification.id, date, [], "approved_niq");
+    const evidence = reportEvidence(definition, recorded, classification, guidance);
+    return buildDeterministicReportFallback({ facts: recorded, classification, guidance, evidence }).narrative.effectsAdvice;
+  };
+  expect(result("dietary_symptoms_mouth_sores").evidenceIds).toEqual([
+    "possible:toxicity:workbook_5", "fact:assessment_dietary_symptoms_dietary_symptoms_mouth_sores",
+  ]);
+  expect(result("dietary_symptoms_dry_mouth")).toEqual({ text: "", evidenceIds: [] });
+});
+
+test("reporting one symptom does not move advice only for a co-listed symptom into reported care", () => {
+  const { definition, facts } = fixture();
+  const example = definition.reportGuidance!.toxicityWorkbook!.rules[0]!;
+  example.effect = "Nausea · vomiting";
+  example.variants.moderately_nourished.intervention = "For nausea, choose bland meals.\nFor vomiting, take small sips of fluids.";
+  const recorded = { ...facts, assessmentAnswers: { ...facts.assessmentAnswers, dietary_symptoms: ["dietary_symptoms_nausea"] } };
+  const classification = { id: "moderate", label: "Moderate risk" };
+  const guidance = matchedReportPacket(definition, recorded, classification.id, date, [], "approved_niq");
+  const evidence = reportEvidence(definition, recorded, classification, guidance);
+  const fallback = buildDeterministicReportFallback({ facts: recorded, classification, guidance, evidence });
+  expect(fallback.narrative.effectsAdvice.text.replaceAll("**", "")).toContain("For nausea, choose bland meals.");
+  expect(fallback.narrative.effectsAdvice.text).not.toContain("vomiting");
+  const watch = fallback.guidance.possibleToxicities.find(row => row.id === "workbook_5");
+  expect(watch?.summary).toContain("If this effect occurs");
+  expect(watch?.summary).toContain("vomiting");
+});
+
+test("approved workbook handout preserves complete urgent patient messages and leaves trigger-only thresholds to clinicians", () => {
+  const { definition, facts } = fixture();
+  const workbook = definition.reportGuidance!.toxicityWorkbook!;
+  const fever = "Fever of 100°F or above: consult the oncologist immediately for treatment.";
+  const mucositis = workbook.rules[0]!;
+  const neutropenia = workbook.rules[2]!;
+  const escalation = [
+    "• Unable to swallow or drink.",
+    "• Diarrhoea of 4 or more stools per day over baseline, blood in stool or dehydration.",
+    `• RED FLAG: ${fever}`,
+    "Notify the treating team at the next contact.",
+    "If creatinine rises, consult the clinician immediately.",
+  ].join("\n");
+  mucositis.variants = { ...mucositis.variants,
+    moderately_nourished: { ...mucositis.variants.moderately_nourished, escalation } };
+  neutropenia.variants = { ...neutropenia.variants,
+    moderately_nourished: { ...neutropenia.variants.moderately_nourished, escalation: `• RED FLAG: ${fever}` } };
+  const classification = { id: "moderate", label: "Moderate risk" };
+  const guidance = matchedReportPacket(definition, facts, classification.id, date, [], "approved_niq");
+  const evidence = reportEvidence(definition, facts, classification, guidance);
+  const result = buildDeterministicReportFallback({ facts, classification, guidance, evidence });
+  expect(result.narrative.redFlagsAdvice?.text.replaceAll("**", "")).toBe(fever);
+  expect(result.narrative.redFlagsAdvice?.evidenceIds).toEqual(["possible:toxicity:workbook_5", "possible:toxicity:workbook_97"]);
+  expect(result.guidance.approvedSections?.drugClassRows[0]?.escalation).toContain("Unable to swallow or drink.");
+  expect(result.guidance.approvedSections?.drugClassRows[0]?.escalation).toContain("If creatinine rises, consult the clinician immediately.");
+});
+
+test("approved workbook handout adds the matched neuropathy warning alongside existing warnings", () => {
+  const { definition, facts } = fixture();
+  const workbook = definition.reportGuidance!.toxicityWorkbook!;
+  const base = workbook.rules[0]!;
+  const reportingNote = "Report this to the oncologists team for appropriate treatment";
+  const palpitations = "Low magnesium or potassium raises arrhythmia risk, particularly with cardiac disease: report palpitations at once.";
+  const reducedUrine = "Serum creatinine rise of 0.3 mg/dL or more within 48 hours (KDIGO definition of AKI), reduced urine output or new oedema.";
+  const neuropathy = "New or worsening numbness or tingling, fine-motor loss (buttons, writing), unsteady gait or falls";
+  const persistentNumbness = "Persistent numbness, functional impairment or falls";
+  base.effect = "Peripheral neuropathy";
+  base.variants = { ...base.variants, moderately_nourished: { ...base.variants.moderately_nourished,
+    escalation: `• ${neuropathy}.\n• Severe neuropathy requires treatment review by the oncologist.\nNotify: ${reportingNote}` } };
+  workbook.rules.push(...[[13, "Hypomagnesaemia · K, Ca loss", palpitations], [14, "Nephrotoxicity", reducedUrine],
+    [15, "Cold dysaesthesia · neuropathy", `${persistentNumbness}.`]].map(([row, effect, trigger]) => ({
+    ...base, row: Number(row), effect: String(effect), classId: "platinum_agents", classLabel: "Platinum agents",
+    variants: { ...base.variants, moderately_nourished: { ...base.variants.moderately_nourished, escalation: `• ${trigger}\n${reportingNote}` } },
+  })));
+  const recorded = { ...facts, drugClassIds: ["taxanes", "platinum_agents"] };
+  const classification = { id: "moderate", label: "Moderate risk" };
+  const guidance = matchedReportPacket(definition, recorded, classification.id, date, [], "approved_niq");
+  const evidence = reportEvidence(definition, recorded, classification, guidance);
+  const result = buildDeterministicReportFallback({ facts: recorded, classification, guidance, evidence });
+  const warnings = result.narrative.redFlagsAdvice!.text.replaceAll("**", "");
+  expect(warnings).toContain(`${neuropathy}: report this to your oncology team.`);
+  expect(warnings).toContain(`${persistentNumbness}: report this to your oncology team.`);
+  expect(warnings).toContain(palpitations);
+  expect(warnings).toContain("Reduced urine output or new swelling: report this to your oncology team.");
+  expect(warnings).not.toContain("0.3 mg/dL");
+  expect(result.narrative.redFlagsAdvice!.evidenceIds).toEqual([
+    "possible:toxicity:workbook_13", "possible:toxicity:workbook_5", "possible:toxicity:workbook_14", "possible:toxicity:workbook_15",
+  ]);
+});

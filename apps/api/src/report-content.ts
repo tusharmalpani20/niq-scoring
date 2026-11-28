@@ -8,6 +8,8 @@ import { resolveCarePlanGuidance } from "@niq-scoring/contracts/care-plan-resolv
 import { productExceptionActionText, productIdentityName, productPlanItems } from "@niq-scoring/contracts/product-guidance";
 import { cancerTypeIds, cancerTypeLabels } from "@niq-scoring/contracts/cancer-type-ids";
 import type { Product } from "./product-catalog";
+import { buildApprovedReportSections, matchingWorkbookRows, workbookReportId } from "./approved-report-sections";
+import { foodExclusions } from "./report-food-catalog";
 
 const id = z.string().regex(/^[a-z][a-z0-9_]{0,79}$/);
 const ids = z.array(id).max(500);
@@ -38,6 +40,7 @@ export const reportContentRequestSchema = z.object({
   assessmentReference: reference,
   resultReference: reference,
   idempotencyKey: z.string().trim().min(8).max(128),
+  reportFormat: z.literal("approved_niq").optional(),
   facts: z.object({
     reviewedScore: z.number().finite().min(0).max(Number.MAX_SAFE_INTEGER),
     reviewedRiskCategoryId: id.optional(),
@@ -45,6 +48,14 @@ export const reportContentRequestSchema = z.object({
     drugClassIds: ids,
     confirmedToxicityIds: ids,
     assessmentAnswers: assessmentAnswersSchema.optional(),
+    ageYears: z.number().int().min(0).max(130).optional(),
+    heightCm: z.number().finite().positive().max(300).optional(),
+    bmi: z.number().finite().positive().max(300).optional(),
+    weightSixMonthsKg: z.number().finite().positive().max(1000).optional(),
+    cycleDays: z.literal([14, 21, 28]).optional(),
+    tumourTypeIds: ids.max(4).optional(),
+    kidneyDiseaseTypeId: z.enum(["ckd", "aki", "esrd"]).optional(),
+    dialysisStatusId: z.enum(["haemodialysis", "peritoneal_dialysis", "not_on_dialysis"]).optional(),
     weightComparison: z.object({
       source: z.enum(["assessment_history", "reported_previous_weight"]),
       previousWeightKg: z.number().finite().positive().max(1000),
@@ -58,6 +69,12 @@ export const reportContentRequestSchema = z.object({
     coMorbidityIds: ids.optional(),
     cancerTypeId: id.optional(),
     dietPreferenceId: z.enum(["vegetarian", "non_vegetarian", "eggetarian", "jain"]).optional(),
+    foodRestrictions: z.object({
+      status: z.enum(["none_reported", "recorded", "unknown", "unresolved"]),
+      exclusions: z.array(z.enum(foodExclusions)).max(foodExclusions.length),
+    }).strict().refine(({ status, exclusions }) => new Set(exclusions).size === exclusions.length &&
+      (status === "recorded" ? exclusions.length > 0 : status === "unresolved" || exclusions.length === 0),
+    "Food restrictions need a consistent status and unique exclusions").optional(),
     treatmentStatusId: id.optional(),
     surgicalStatusId: id.optional(),
     surgeryDate: calendarDate.optional(),
@@ -155,6 +172,9 @@ export function validateReportFacts(definition: FinalAssessmentDefinition, facts
     .filter(field => field.id === fieldId && "options" in field)
     .flatMap(field => "options" in field ? field.options.map(option => option.id) : []));
   const answers = facts.assessmentAnswers;
+  const confirmationOptions = facts.confirmedToxicityIds.length
+    ? new Set(eligibleClinicianToxicityOptions(definition, facts.treatmentTypeIds, facts.drugClassIds).map(row => row.id)) : null;
+  const tumours = facts.tumourTypeIds;
   return !(
     !validateReportSelection(definition, facts.treatmentTypeIds, facts.drugClassIds) ||
     facts.coMorbidityIds?.some(value => !optionSet("co_morbidities").has(value)) ||
@@ -164,9 +184,12 @@ export function validateReportFacts(definition: FinalAssessmentDefinition, facts
     facts.surgeryDate && facts.surgicalStatusId !== "cancer_surgical_status_done" ||
     facts.plannedSurgeryDate && facts.surgicalStatusId !== "cancer_surgical_status_planned" ||
     facts.drugClassIds.includes("other") && facts.confirmedToxicityIds.length > 0 ||
-    facts.confirmedToxicityIds.some(confirmedId => !definition.reportGuidance?.toxicity.some(row => row.id === confirmedId && row.enabled
-      && facts.drugClassIds.includes(row.classId) && facts.treatmentTypeIds.includes(row.treatmentTypeId)
-      && row.match?.mode === "clinician_confirmation" && !classOnlyToxicity(row).requiresDrugConfirmation)) ||
+    confirmationOptions && facts.confirmedToxicityIds.some(confirmedId => !confirmationOptions.has(confirmedId)
+      // Versions with a workbook can still be bound to an older confirmed selection.
+      && !definition.reportGuidance?.toxicity.some(row => row.id === confirmedId && row.enabled
+        && facts.drugClassIds.includes(row.classId) && facts.treatmentTypeIds.includes(row.treatmentTypeId)
+        && row.match?.mode === "clinician_confirmation" && !classOnlyToxicity(row).requiresDrugConfirmation)) ||
+    tumours && (new Set(tumours).size !== tumours.length || tumours.some(value => !optionSet("tumour_type").has(value))) ||
     answers && Object.entries(answers).some(([fieldId, value]) => Array.isArray(value)
       ? value.some(optionId => !optionSet(fieldId).has(optionId)) || new Set(value).size !== value.length
       : typeof value === "string" && !optionSet(fieldId).has(value)) ||
@@ -189,6 +212,13 @@ export function eligibleClinicianToxicityOptions(definition: FinalAssessmentDefi
   const treatmentNames = new Map(definition.sections.flatMap(section => section.fields)
     .filter(field => field.id === "current_cancer_treatment" && "options" in field)
     .flatMap(field => "options" in field ? field.options.map(option => [option.id, option.label] as const) : []));
+  if (definition.reportGuidance?.toxicityWorkbook?.rules.length) {
+    return matchingWorkbookRows(definition, { treatmentTypeIds, drugClassIds }).map(row => ({
+      id: workbookReportId(row), classId: row.classId ?? "all_cytotoxic", classLabel: row.classLabel,
+      treatmentTypeId: row.treatmentTypeId, treatmentTypeLabel: treatmentNames.get(row.treatmentTypeId) ?? row.treatmentTypeId,
+      expectedToxicity: row.effect.trim(),
+    }));
+  }
   return (definition.reportGuidance?.toxicity ?? []).filter(row => row.enabled && row.match?.mode === "clinician_confirmation"
     && treatmentTypeIds.includes(row.treatmentTypeId) && drugClassIds.includes(row.classId)
     && !classOnlyToxicity(row).requiresDrugConfirmation)
@@ -200,12 +230,25 @@ export function eligibleClinicianToxicityOptions(definition: FinalAssessmentDefi
     });
 }
 
-export function matchedReportPacket(definition: FinalAssessmentDefinition, facts: ReportContentRequest["facts"], riskCategoryId: string, asOfDate: string, catalog: Product[] = []) {
+export function matchedReportPacket(definition: FinalAssessmentDefinition, facts: ReportContentRequest["facts"], riskCategoryId: string, asOfDate: string, catalog: Product[] = [], reportFormat?: ReportContentRequest["reportFormat"]) {
   // All class-and-treatment matches are conditional candidate guidance. A
   // questionnaire symptom or historical row match never promotes one to a
   // mandatory treatment-effect rule.
-  const report = resolveReportGuidance(definition, { riskCategoryId, treatmentTypeIds: facts.treatmentTypeIds, drugClassIds: facts.drugClassIds, confirmedToxicityIds: [] });
+  const report = resolveReportGuidance(definition, { riskCategoryId, treatmentTypeIds: facts.treatmentTypeIds,
+    drugClassIds: facts.drugClassIds, coMorbidityIds: facts.coMorbidityIds ?? [], confirmedToxicityIds: [] });
   const care = resolveCarePlanGuidance(definition, { riskCategoryId, treatmentTypeIds: facts.treatmentTypeIds, drugClassIds: facts.drugClassIds, coMorbidityIds: facts.coMorbidityIds ?? [], cancerTypeId: facts.cancerTypeId ?? null, dietPreferenceId: facts.dietPreferenceId ?? null, treatmentStatusId: facts.treatmentStatusId ?? null, surgicalStatusId: facts.surgicalStatusId ?? null, surgeryDate: facts.surgeryDate ?? null, plannedSurgeryDate: facts.plannedSurgeryDate ?? null, plannedTreatmentStartDate: facts.plannedTreatmentStartDate ?? null, productStageChoice: facts.productStageChoice ?? null, asOfDate });
+  const useWorkbook = Boolean(definition.reportGuidance?.toxicityWorkbook?.rules.length);
+  const sections = useWorkbook || reportFormat === "approved_niq"
+    ? buildApprovedReportSections(definition, facts, riskCategoryId, care.nutritionalStatus,
+      reportFormat === "approved_niq" ? care.products : undefined) : undefined;
+  const approvedSections = reportFormat === "approved_niq" ? sections : undefined;
+  const possibleToxicities = useWorkbook ? (sections?.drugClassRows ?? []).map(row => ({
+    id: row.id, classId: row.classId ?? "all_cytotoxic", treatmentTypeId: row.treatmentTypeId,
+    expectedToxicity: row.effect, nutritionalInterventions: [row.intervention, row.escalation, row.actionOwner].filter(Boolean).join("\n"),
+    requiresDrugConfirmation: false,
+  })) : report.possibleToxicities.filter(row => !row.requiresDrugConfirmation)
+    .map(({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions, requiresDrugConfirmation }) =>
+      ({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions, requiresDrugConfirmation }));
   const selectedNames = new Set(care.products.plans.flatMap(plan => (plan.items?.map(item => item.productName)
     ?? plan.productNames ?? plan.products.split(" + ").map(name => name.trim())).map(productIdentityName)));
   const productDetails = care.products.status === "selected" ? catalog.filter(product =>
@@ -230,15 +273,17 @@ export function matchedReportPacket(definition: FinalAssessmentDefinition, facts
       ...(durationAmount ? { durationAmount } : {}), ...(items.length ? { items } : {}) };
   };
   return {
-    nutritionInterventions: report.nutrition.map(({ id, label, coreStrategy, clinicalActions }) => ({ id, label, coreStrategy, clinicalActions })),
+    // A matched structured target belongs to the calculation display. Legacy
+    // guidance keeps its wording for callers on the previous report format.
+    nutritionInterventions: report.nutrition.filter(row => !approvedSections || !row.targets)
+      .map(({ id, label, coreStrategy, clinicalActions }) => ({ id, label, coreStrategy, clinicalActions })),
     toxicityInterventions: report.toxicity.map(({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions }) =>
       ({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions })),
     // Give the report agent every enabled intervention for the selected
     // treatment and drug class. These are options, not observed symptoms.
-    possibleToxicities: report.possibleToxicities.filter(row => !row.requiresDrugConfirmation)
-      .map(({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions, requiresDrugConfirmation }) =>
-        ({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions, requiresDrugConfirmation })),
-    classGuidance: report.classGuidance,
+    possibleToxicities,
+    classGuidance: approvedSections && useWorkbook ? [] : report.classGuidance,
+    ...(approvedSections ? { approvedSections } : {}),
     carePlan: {
       nutritionalStatus: care.nutritionalStatus,
       treatmentGuidance: care.treatmentGuidance.map(({ id, treatmentTypeId, nutritionalStatus, guidance }) => ({ id, treatmentTypeId, nutritionalStatus, guidance })),
@@ -280,6 +325,10 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
     const label = definition.drugClassConfig?.classes.find(row => row.id === classId)?.label;
     if (label) evidence.push({ id: `fact:drug_class_${classId}`, text: `Recorded treatment drug class: ${label}.` });
   }
+  for (const conditionId of new Set(facts.coMorbidityIds)) {
+    const label = optionLabel("co_morbidities", conditionId);
+    if (label) evidence.push({ id: `fact:co_morbidity_${conditionId}`, text: `Recorded co-morbidity: ${label}.` });
+  }
   if (facts.plannedTreatmentStartDate && facts.plannedTreatmentStartDate > facts.assessmentDate) {
     evidence.push({ id: "fact:planned_treatment_start", text: `Treatment is planned to start on ${facts.plannedTreatmentStartDate}. This date is after the assessment date ${facts.assessmentDate}, so treatment is not confirmed as already underway.` });
   }
@@ -304,8 +353,9 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
   }
   for (const rowId of new Set(facts.confirmedToxicityIds)) {
     const row = definition.reportGuidance?.toxicity.find(item => item.id === rowId);
-    if (row) evidence.push({ id: `fact:clinician_toxicity_${rowId}`,
-      text: `Clinician explicitly confirmed ${classOnlyToxicity(row).expectedToxicity}. This confirmation does not select or require a guidance row.` });
+    const effect = row ? classOnlyToxicity(row).expectedToxicity : packet.possibleToxicities.find(item => item.id === rowId)?.expectedToxicity;
+    if (effect) evidence.push({ id: `fact:clinician_toxicity_${rowId}`,
+      text: `Clinician explicitly confirmed ${effect}. This confirmation does not select or require a guidance row.` });
   }
   // The caller shares the chart's selected comparison; the questionnaire value
   // is used only when no recorded-assessment comparison is available.
@@ -331,13 +381,14 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
     const [label, unit] = observationLabels[row.id];
     evidence.push({ id: `fact:${row.id}`, text: `${label}: ${row.value}${unit ? ` ${unit}` : ""}${row.measuredAt ? ` on ${row.measuredAt}` : ""}${row.measurementSource === "historical" ? ". Historical measurement reused from an earlier assessment, not a new scan or a current measurement." : ""}` });
   }
-  for (const row of packet.nutritionInterventions) evidence.push({ id: `rule:nutrition:${row.id}`, text: `${row.label}. ${row.coreStrategy}. ${row.clinicalActions}` });
+  for (const row of packet.nutritionInterventions) evidence.push({ id: `rule:nutrition:${row.id}`,
+    text: [row.label, row.coreStrategy, row.clinicalActions].filter(Boolean).join(". ") });
   for (const row of packet.classGuidance) evidence.push({ id: `rule:class:${row.id}`, text: `${row.label}: ${row.guidance}` });
   for (const row of packet.possibleToxicities) {
     // An unresolved named-drug row is not available to patient-facing generation.
     if (row.requiresDrugConfirmation) continue;
     const source = definition.reportGuidance?.toxicity.find(item => item.id === row.id);
-    const effect = source ? classOnlyToxicity(source).expectedToxicity : row.id;
+    const effect = source ? classOnlyToxicity(source).expectedToxicity : row.expectedToxicity || row.id;
     evidence.push({
     id: `possible:toxicity:${row.id}`,
     text: `Conditional class-and-treatment candidate: ${effect}. This is a possible effect, not a patient symptom or treatment causation. Source guidance: ${row.nutritionalInterventions}`,

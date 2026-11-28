@@ -78,3 +78,43 @@ test("an explicitly matched CKD rule qualifies general nutrition guidance", () =
   expect(output.narrative.nutritionAdvice.text).toContain("Individualise protein targets with your care team.");
   expect(output.narrative.nutritionAdvice.evidenceIds).toContain("rule:comorbidity:condition_audit");
 });
+
+test("blood-pressure advice does not create an immediate diarrhoea or blood-in-stool warning", () => {
+  const input = fixture("Maintain nutrition during treatment.", false);
+  input.guidance.carePlan.coMorbidities = [{
+    id: "hypertension_audit", conditionId: "co_morbidities_hypertension", label: "Hypertension",
+    guidance: "Drugs and dehydration: with diarrhea, vomiting or poor fluid intake, blood pressure medicines can cause very low blood pressure.",
+  }];
+  input.evidence = reportEvidence(createFinalAssessmentTemplate("Audit"), input.facts, input.classification, input.guidance);
+  const warnings = buildDeterministicReportFallback(input).narrative.redFlagsAdvice?.text.replaceAll("**", "") ?? "";
+  expect(warnings).toContain("Contact your doctor early if diarrhea");
+  expect(warnings).not.toMatch(/blood in the stool|immediately|worsening diarrhea/i);
+});
+
+test("approved handout pairs split warnings with the same row's reporting instruction", () => {
+  const input = fixture("Maintain nutrition during treatment.", false);
+  const rows = [
+    { id: "vomiting", escalation: "• 3 or more vomiting episodes in 24 hours.\n• Unable to maintain fluid intake or signs of dehydration.\nReport this to the oncologists team for appropriate treatment" },
+    { id: "immune", escalation: "• Any new diarrhoea (report the same day).\n• RED FLAG: Fever of 100°F or above: consult the oncologist immediately for treatment.\nReport this to the oncologists team for appropriate treatment" },
+    { id: "fluid", escalation: "• Rapid weight gain, new swelling or breathlessness.\nReport to the oncology team within 24 hours." },
+    { id: "no_contact", escalation: "• Unable to maintain fluid intake.\n• Creatinine above baseline." },
+    { id: "lab", escalation: "• Creatinine above baseline.\nReport to the oncology team within 24 hours." },
+    { id: "vomiting_extended", escalation: "• 3 or more vomiting episodes in 24 hours, or breakthrough vomiting despite prophylaxis.\nReport this to the oncologists team for appropriate treatment" },
+  ].map(row => ({ ...row, intervention: "" }));
+  // These test rows exercise the presentation branch without a separate workbook.
+  input.guidance.approvedSections = { drugClassRows: rows } as NonNullable<typeof input.guidance.approvedSections>;
+  input.guidance.possibleToxicities = rows.map(({ id }) => ({
+    id, expectedToxicity: "Possible side effect", nutritionalInterventions: "Discuss this effect with your care team.",
+  })) as typeof input.guidance.possibleToxicities;
+  input.evidence.push(...rows.map(row => ({ id: `possible:toxicity:${row.id}`, text: row.escalation })));
+  const report = buildDeterministicReportFallback(input);
+  const warnings = report.narrative.redFlagsAdvice!;
+  expect(warnings.text.replaceAll("**", "").split("\n")).toEqual([
+    "Fever of 100°F or above: consult the oncologist immediately for treatment.",
+    "Unable to maintain fluid intake or signs of dehydration: report this to your oncology team.",
+    "Any new diarrhoea: report this to your oncology team the same day.",
+    "Rapid weight gain, new swelling or breathlessness: report to the oncology team within 24 hours.",
+    "3 or more vomiting episodes in 24 hours, or vomiting despite preventive treatment: report this to your oncology team.",
+  ]);
+  expect(warnings.evidenceIds).toEqual(["possible:toxicity:immune", "possible:toxicity:vomiting", "possible:toxicity:fluid", "possible:toxicity:vomiting_extended"]);
+});

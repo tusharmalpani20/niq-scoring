@@ -1,0 +1,309 @@
+import { evaluateGlimBmi, type NutritionalStatus } from "@niq-scoring/contracts/care-plan-guidance";
+import type { MatchedCarePlan } from "@niq-scoring/contracts/care-plan-resolver";
+import { kidneyProteinRules, type FinalAssessmentDefinition } from "@niq-scoring/contracts/final-assessment";
+import { productIdentityName, productPlanItems, type ProductPlan } from "@niq-scoring/contracts/product-guidance";
+import { toxicityWorkbookRiskDots } from "@niq-scoring/contracts/toxicity-workbook";
+import { evaluateCachexia } from "@niq-scoring/scoring-engine/cachexia";
+import { evaluateWeightProjection } from "@niq-scoring/scoring-engine/weight-projection";
+import { buildCycleActions } from "./approved-report-cycle-actions";
+import { buildApprovedMonitoring } from "./approved-report-monitoring";
+import type { ReportContentRequest } from "./report-content";
+
+type Facts = ReportContentRequest["facts"];
+type Range = { min: number; max: number };
+type DailyTarget = { perKg: Range; perDay: Range };
+type Reference = { id: string; text: string; url?: string };
+type WorkbookRow = NonNullable<NonNullable<FinalAssessmentDefinition["reportGuidance"]>["toxicityWorkbook"]>["rules"][number];
+
+const chemotherapy = "current_cancer_treatment_chemotherapy";
+const kidneyDisease = "co_morbidities_kidney_disease";
+const cardiacDisease = "co_morbidities_cardiac_disease";
+const cardiacFluidGuidance = "Sodium and fluid advice is individualised and set with the oncologist or cardiologist.";
+// Individual regimens are not collected by the class picker. These are the
+// named agents found in the approved drug and cycle source text.
+const namedCancerDrug = /\b(?:paclitaxel|nab-paclitaxel|docetaxel|cisplatin|carboplatin|oxaliplatin|pemetrexed|gemcitabine|methotrexate|cytarabine|capecitabine|fluorouracil|5-FU|pembrolizumab|nivolumab|doxorubicin|epirubicin|cyclophosphamide|ifosfamide|bendamustine|temozolomide|dacarbazine|vincristine|vinorelbine|eribulin|irinotecan|etoposide|topotecan|cetuximab|panitumumab|erlotinib|gefitinib|afatinib|osimertinib|bevacizumab|ramucirumab|sunitinib|pazopanib|lenvatinib|sorafenib|regorafenib|cabozantinib|trastuzumab|pertuzumab|lapatinib|tucatinib|T-DM1|T-DXd|olaparib|niraparib|rucaparib|palbociclib|ribociclib|abemaciclib|everolimus|bortezomib|carfilzomib|lenalidomide|thalidomide|tamoxifen|abiraterone|enzalutamide|azacitidine|decitabine)\b/iu;
+
+function classOnlyAdvice(text: string): string {
+  return text.split(/\r?\n/u).filter(line => !namedCancerDrug.test(line)).join("\n").trim();
+}
+
+export function matchingWorkbookRows(definition: FinalAssessmentDefinition, facts: Pick<Facts, "drugClassIds" | "treatmentTypeIds">): WorkbookRow[] {
+  if (facts.drugClassIds.includes("other")) return [];
+  const treatments = new Set(facts.treatmentTypeIds);
+  const classes = new Set(facts.drugClassIds);
+  return definition.reportGuidance?.toxicityWorkbook?.rules.filter(row =>
+    treatments.has(row.treatmentTypeId) && (row.classId === null || classes.has(row.classId))
+    && !namedCancerDrug.test(row.effect)) ?? [];
+}
+
+export const workbookReportId = (row: WorkbookRow) => `workbook_${row.row}`;
+
+function buildDrugClassRows(definition: FinalAssessmentDefinition, facts: Facts, status: NutritionalStatus | null) {
+  const workbook = definition.reportGuidance?.toxicityWorkbook;
+  if (!workbook || !status) return [];
+  return matchingWorkbookRows(definition, facts).flatMap(row => {
+    const variant = row.variants[status];
+    const frequencyBasis = variant.frequencyBasis ?? row.frequencyBasis;
+    let intervention = classOnlyAdvice(variant.intervention);
+    let escalation = classOnlyAdvice(variant.escalation);
+    // This source line repeats a generic target for a single adverse effect.
+    // Only the report's approved Nutrition by risk rules supply numeric targets.
+    if (row.classId === "parp_inhibitors" && /anaemia/iu.test(row.effect)) {
+      intervention = intervention.replace(/Energy about [^\r\n]+?, with a protein source at each meal/iu, "Include a protein source at each meal");
+      if (status !== "well_nourished") intervention = intervention.replace(/^•\s*In well nourished:[^\r\n]*$/gimu, "").trim();
+    }
+    // The early/late protocol in this class entry needs an exact medication.
+    if (row.classId === "topoisomerase_inhibitors" && /^diarrhoea\s*$/iu.test(row.effect)) {
+      intervention = intervention.split("\n").filter(line => !/^\s*•?\s*(?:early|late)[ -]/iu.test(line)).join("\n");
+      escalation = escalation.split("\n").filter(line => !/^\s*•?\s*(?:early|late)[ -]/iu.test(line)).join("\n");
+    }
+    if (!intervention) return [];
+    return [{
+      id: workbookReportId(row), classId: row.classId, classLabel: row.classLabel, treatmentTypeId: row.treatmentTypeId,
+      effect: row.effect.trim(), riskDots: toxicityWorkbookRiskDots(workbook.riskMatrix, row.risk, status),
+      ...(frequencyBasis ? { frequencyBasis } : {}),
+      intervention, escalation, actionOwner: classOnlyAdvice(variant.actionOwner), rationale: classOnlyAdvice(variant.rationale),
+      referenceIds: variant.referenceIds.map(id => `drug:${id}`),
+    }];
+  });
+}
+
+// Source groups can cover several modalities. Match only classes that
+// unambiguously represent the saved source group.
+const cycleGroup = [
+  [/^taxanes\b/iu, ["taxanes"]],
+  [/^platinum agents\b/iu, ["platinum_agents"]],
+  [/^antimetabolites\b/iu, ["antimetabolites"]],
+  [/^checkpoint inhibitors\b/iu, ["immune_checkpoint_inhibitors"]],
+  [/^anthracyclines\b/iu, ["anthracyclines"]],
+  [/^alkylating agents\b/iu, ["alkylating_agents"]],
+  [/^vinca alkaloids\b/iu, ["vinca_alkaloids"]],
+  [/^topoisomerase inhibitors\b/iu, ["topoisomerase_inhibitors"]],
+  [/^anti-egfr antibodies\b/iu, ["anti_egfr_agents"]],
+  [/^her2-directed agents\b/iu, ["her2_targeted_antibodies"]],
+  [/^parp inhibitors\b/iu, ["parp_inhibitors"]],
+  [/^cdk4\/6 inhibitors\b/iu, ["cdk4_6_inhibitors"]],
+  [/^mtor inhibitors\b/iu, ["mtor_inhibitors"]],
+] as const;
+
+const cytotoxicCycleClasses = new Set(["taxanes", "platinum_agents", "antimetabolites", "anthracyclines",
+  "alkylating_agents", "vinca_alkaloids", "topoisomerase_inhibitors"]);
+const sentenceSplitter = new Intl.Segmenter("en", { granularity: "sentence" });
+const cycleToxicityPrefix = /^\s*toxicities(?:\s*\/\s*watch)?\s*:?\s*/iu;
+
+function classOnlyCycleText(guidance: string, heading: string): string {
+  const prefix = cycleToxicityPrefix.exec(guidance)?.[0] ?? "";
+  const body = guidance.slice(prefix.length);
+  // Pre-cycle lists can qualify several comma-separated tests with one named
+  // drug. Keep that list together before discarding the drug-specific clause.
+  const items = /^pre-cycle\b/iu.test(heading)
+    ? body.split(/;\s*(?![^()]*\))/u)
+    : body.split(/[,;]\s*(?![^()]*\))/u);
+  const safe = items.filter(item => !namedCancerDrug.test(item)).join(", ").trim();
+  return safe ? `${prefix}${safe}` : "";
+}
+
+type CycleWindow = { label: string; startDay: number; endDay: number; classLabel: string; phase: string };
+
+function daySpan(text: string, cycleDays: number) {
+  const match = /\bD(\d{1,2})(?:\s*[–—-]\s*D?(\d{1,2}))?\b/iu.exec(text);
+  if (!match) return undefined;
+  const startDay = Number(match[1]);
+  const endDay = Number(match[2] ?? match[1]);
+  return startDay <= endDay && endDay <= cycleDays ? { startDay, endDay } : null;
+}
+
+function cycleWatchWindows(guidance: string, heading: string, classLabel: string, guide: {
+  days: number; phases: { label: string; startDay: number; endDay: number }[];
+}): CycleWindow[] {
+  const phase = /^(Pre-cycle|Hot zone|Nadir|Recovery|Late \/ cumulative)/iu.exec(heading)?.[1];
+  if (!phase) return [];
+  const watch = guidance.replace(cycleToxicityPrefix, "");
+  if (watch === guidance) return [];
+  const timedPhase = /^(?:hot zone|nadir|recovery)$/iu.test(phase);
+  const fallback = timedPhase ? daySpan(heading, guide.days) ??
+    guide.phases.find(item => item.label.toLowerCase() === phase.toLowerCase()) : undefined;
+  return watch.split(/[,;\n]\s*(?![^()]*\))/u).flatMap(item => {
+    const value = item.trim().replace(/[.]+$/u, "");
+    if (!value || /^(?:baseline|assess|review|monitor|check|record|track)\b/iu.test(value)) return [];
+    const explicit = daySpan(value, guide.days);
+    const span = explicit === undefined ? fallback : explicit;
+    if (!span) return [];
+    let label = value
+      .replace(/\s*\((?:(?:peak|about|from)\s+)?D\d{1,2}(?:\s*[–—-]\s*D?\d{1,2})?\)/giu, "")
+      .replace(/\s*\b(?:(?:peak|about|from)\s+)?D\d{1,2}(?:\s*[–—-]\s*D?\d{1,2})?$/iu, "").trim();
+    if (!label) return [];
+    label = label[0]!.toLocaleUpperCase() + label.slice(1);
+    return [{ label, classLabel, phase, startDay: span.startDay, endDay: span.endDay }];
+  });
+}
+
+function matchedCycle(definition: FinalAssessmentDefinition, facts: Facts, drugClassRows: ReturnType<typeof buildDrugClassRows>) {
+  const config = definition.carePlanGuidance?.cycleGuidance;
+  const guide = config?.guides.find(row => row.days === facts.cycleDays);
+  if (!config || !guide || !facts.treatmentTypeIds.includes(chemotherapy) || facts.drugClassIds.includes("other")) return undefined;
+  const matches = guide.sections.flatMap(section => {
+    const title = section.title.replace(/^\d+\.\s*/u, "");
+    const ids = cycleGroup.find(([pattern]) => pattern.test(title))?.[1];
+    const cls = definition.drugClassConfig?.classes.find(item => ids?.some(id => id === item.id) && facts.drugClassIds.includes(item.id));
+    if (!cls) return [];
+    const panels = section.panels.flatMap(({ heading, guidance }) => {
+      const safe = namedCancerDrug.test(guidance) ? classOnlyCycleText(guidance, heading) : guidance;
+      return safe ? [{ heading, guidance: safe }] : [];
+    });
+    if (!panels.length) return [];
+    const note = section.note ? classOnlyAdvice(section.note) : "";
+    return [{ classId: cls.id, section: { id: section.id, title: cls.label, ...(note ? { note } : {}), panels } }];
+  });
+  const windows = matches.flatMap(({ classId, section }) => cytotoxicCycleClasses.has(classId)
+    ? section.panels.flatMap(({ heading, guidance }) => cycleWatchWindows(guidance, heading, section.title, guide))
+    : []);
+  const sections = matches.map(match => match.section);
+  // The workbook cites its sources at the guide level, separately from toxicity rules.
+  const referenceIds = config.references.map(ref => `cycle:${ref.id}`);
+  const actions = buildCycleActions(guide.phases, matches.filter(({ classId }) => cytotoxicCycleClasses.has(classId))
+    .map(({ classId, section }) => ({ classId, panels: section.panels })), drugClassRows, referenceIds);
+  const overview = [...sentenceSplitter.segment(guide.overview)].map(item => item.segment.trim())
+    .filter(sentence => !namedCancerDrug.test(sentence)).join(" ");
+  return { days: guide.days, overview, phases: guide.phases, sections, referenceIds,
+    ...(windows.length ? { windows } : {}), ...(actions.length ? { actions } : {}) };
+}
+
+function positiveObservation(facts: Facts, id: string): number | undefined {
+  const observation = facts.observations.find(item => item.id === id && item.measurementSource !== "historical");
+  if (!observation) return undefined;
+  const value = Number(observation.value);
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function rounded(n: number, digits: number): number {
+  return Number(n.toFixed(digits));
+}
+
+function scaledTarget(perKg: Range, weightKg: number, digits = 0): DailyTarget {
+  return { perKg, perDay: { min: rounded(perKg.min * weightKg, digits), max: rounded(perKg.max * weightKg, digits) } };
+}
+
+function nutritionTargets(definition: FinalAssessmentDefinition, facts: Facts, riskCategoryId: string, currentWeightKg?: number, bmi?: number, heightCm?: number) {
+  const config = definition.reportGuidance;
+  const eligible = config?.nutrition.filter(row => row.enabled && row.targets);
+  const selected = eligible?.find(row => row.riskCategoryId === riskCategoryId) ?? eligible?.find(row => row.riskCategoryId === null);
+  if (!selected?.targets || !currentWeightKg) return undefined;
+  const { energy, protein, fluids } = selected.targets;
+  const exceptions = config?.nutritionTargetExceptions;
+  const adjusted = exceptions?.adjustedWeight;
+  const needsAdjustment = Boolean(adjusted && bmi !== undefined && bmi >= adjusted.minimumBmi);
+  if (adjusted && (bmi === undefined || (needsAdjustment && !heightCm))) return undefined;
+  const idealKg = needsAdjustment && heightCm && adjusted ? adjusted.idealWeightBmi * Math.pow(heightCm / 100, 2) : undefined;
+  const weightKg = idealKg !== undefined && adjusted ? idealKg + adjusted.weightDifferenceFactor * (currentWeightKg - idealKg) : currentWeightKg;
+  const renal = facts.coMorbidityIds?.includes(kidneyDisease);
+  const cardiac = facts.coMorbidityIds?.includes(cardiacDisease);
+  const renalProtein = renal && exceptions ? kidneyProteinRules(exceptions).find(rule =>
+    rule.dialysisStatusId !== "not_on_dialysis" && rule.dialysisStatusId === facts.dialysisStatusId)?.protein : undefined;
+  const proteinRange = renal ? renalProtein : protein;
+  const restrictionNote = exceptions?.fluidRestrictionNote?.replace(/\bfluide\b/u, "fluid");
+  const notes = renal ? [
+    ...(renalProtein ? [] : ["Your care team will individualise your protein target."]),
+    ...(exceptions?.kidneyFluidNote ? [exceptions.kidneyFluidNote] : []),
+  ] : cardiac ? [cardiacFluidGuidance] : restrictionNote ? [restrictionNote] : [];
+  return {
+    weightKg: rounded(weightKg, 2), weightBasis: idealKg === undefined ? "actual" as const : "adjusted" as const,
+    energy: scaledTarget(energy, weightKg),
+    ...(proteinRange ? { protein: scaledTarget(proteinRange, weightKg, 1) } : {}),
+    ...(!renal && !cardiac ? { fluid: scaledTarget(fluids, weightKg) } : {}),
+    notes,
+  };
+}
+
+const treatmentProductStages = ["pre_conditioning", "during_treatment", "post_treatment"] as const;
+
+function phaseProductNames(plan: ProductPlan) {
+  const items = productPlanItems(plan);
+  const names = items.length ? items.map(item => item.productName) : plan.productNames ?? [];
+  return new Map(names.map(name => [productIdentityName(name), name]));
+}
+
+function productPhaseMap(definition: FinalAssessmentDefinition, selection: MatchedCarePlan["products"] | undefined) {
+  const selected = selection?.status === "selected" && selection.plans.length === 1 ? selection.plans[0] : undefined;
+  const plans = definition.carePlanGuidance?.products.plans;
+  if (!selected || selected.stage === "surgical" || !plans || !productPlanItems(selected).length) return undefined;
+
+  const phasePlans = treatmentProductStages.flatMap(stage => {
+    const plan = stage === selected.stage ? selected : plans.find(row =>
+      row.enabled && row.stage === stage && row.nutritionalStatus === selected.nutritionalStatus);
+    if (!plan) return [];
+    const names = phaseProductNames(plan);
+    return names.size ? [{ stage, names, duration: plan.duration.trim() }] : [];
+  });
+  // A shared band represents all three phases, including any adjustment made
+  // to the selected phase. Partial maps show the products inside each phase.
+  const common = phasePlans.length === treatmentProductStages.length
+    ? [...phaseProductNames(selected)].filter(([key]) => phasePlans.every(phase => phase.names.has(key))) : [];
+  const commonIds = new Set(common.map(([key]) => key));
+  return {
+    commonProducts: common.map(([, name]) => name),
+    phases: phasePlans.map(({ stage, names, duration }) => ({
+      stage, products: [...names].filter(([key]) => !commonIds.has(key)).map(([, name]) => name),
+      ...(duration ? { duration } : {}),
+    })),
+  };
+}
+
+export function buildApprovedReportSections(definition: FinalAssessmentDefinition, facts: Facts, riskCategoryId: string,
+  status: NutritionalStatus | null, products?: MatchedCarePlan["products"]) {
+  const currentWeightKg = facts.assessmentAnswers?.current_weight_kg ?? positiveObservation(facts, "current_weight_kg");
+  const heightCm = facts.heightCm ?? positiveObservation(facts, "height_cm");
+  const bmi = facts.bmi ?? positiveObservation(facts, "bmi") ??
+    (heightCm && currentWeightKg ? rounded(currentWeightKg / Math.pow(heightCm / 100, 2), 1) : undefined);
+  const rules = definition.carePlanGuidance?.nutritionCalculations;
+  const sixMonthWeightKg = facts.weightSixMonthsKg;
+  const glimBand = evaluateGlimBmi(rules?.glimBmi, { ageYears: facts.ageYears ?? null, bmi: bmi ?? null, sixMonthWeightKg: sixMonthWeightKg ?? null });
+  const cachexiaBand = evaluateCachexia(rules?.cachexia, { currentWeightKg: currentWeightKg ?? null, sixMonthWeightKg: sixMonthWeightKg ?? null });
+  const tumourTypeId = facts.tumourTypeIds?.find(value => value === rules?.weightProjection?.triggers.tumourTypeId)
+    ?? facts.tumourTypeIds?.[0];
+  const projectionPercent = evaluateWeightProjection(rules?.weightProjection, {
+    treatmentTypeIds: facts.treatmentTypeIds, tumourTypeId: tumourTypeId ?? null, appetiteId: facts.assessmentAnswers?.appetite_status ?? null,
+  });
+  const drugClassRows = buildDrugClassRows(definition, facts, status);
+  const cycle = matchedCycle(definition, facts, drugClassRows);
+  const usedDrugReferenceIds = new Set(drugClassRows.flatMap(row => row.referenceIds));
+  const references: Reference[] = [
+    ...(definition.reportGuidance?.toxicityWorkbook?.references ?? []).flatMap(ref => {
+      const id = `drug:${ref.id}`;
+      return usedDrugReferenceIds.has(id) ? [{ ...ref, id }] : [];
+    }),
+    ...(cycle ? (definition.carePlanGuidance?.cycleGuidance?.references ?? []).map(ref => ({ ...ref, id: `cycle:${ref.id}` })) : []),
+  ];
+  const targets = nutritionTargets(definition, facts, riskCategoryId, currentWeightKg, bmi, heightCm);
+  const phases = productPhaseMap(definition, products);
+  const otherSupplements = definition.carePlanGuidance?.otherSupplements;
+  const monitoring = buildApprovedMonitoring({
+    rows: drugClassRows, cycle, supplementEntries: otherSupplements?.entries,
+    productsSelected: products?.status === "selected" && products.plans.some(plan => productPlanItems(plan).length > 0),
+    swallowingDifficulty: Boolean(facts.assessmentAnswers?.gastrointestinal_symptoms?.includes("gastrointestinal_symptoms_dysphagia")),
+  });
+  return {
+    version: 1 as const, drugClassRows, references,
+    ...(targets ? { nutritionTargets: targets } : {}),
+    ...(glimBand && bmi !== undefined && facts.ageYears !== undefined ? { glimBmi: { band: glimBand, bmi, ageYears: facts.ageYears } } : {}),
+    ...(cachexiaBand && currentWeightKg && sixMonthWeightKg ? { cachexia: { band: cachexiaBand,
+      lossPercent: rounded(Math.max(0, (sixMonthWeightKg - currentWeightKg) / sixMonthWeightKg * 100), 1) } } : {}),
+    ...(rules?.weightProjection && currentWeightKg && projectionPercent !== null ? { weightProjection: {
+      horizonDays: rules.weightProjection.horizonDays ?? 14 as const, lossPercent: projectionPercent,
+      baselineWeightKg: currentWeightKg, projectedWeightKg: rounded(currentWeightKg * (1 - projectionPercent / 100), 1),
+    } } : {}),
+    ...(cycle ? { cycle } : {}),
+    ...(phases ? { productPhaseMap: phases } : {}),
+    ...(otherSupplements?.entries.length ? { otherSupplements } : {}),
+    ...(monitoring ? { monitoring } : {}),
+  };
+}
+
+export type ApprovedReportSections = ReturnType<typeof buildApprovedReportSections>;
+
+export function relevantReportGlossary(definition: FinalAssessmentDefinition, evidenceTexts: readonly string[]) {
+  const searchable = ` ${evidenceTexts.join(" ").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ")} `;
+  return (definition.medicalGlossary ?? []).filter(({ term }) => searchable.includes(
+    ` ${term.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `,
+  )).slice(0, 24).map(({ term, definition: text }) => ({ term, definition: text }));
+}
