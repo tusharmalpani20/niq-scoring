@@ -158,6 +158,27 @@ describe("care plan guidance from the versioned workbooks", () => {
     expect(resolveCarePlanGuidance(rule, { ...facts, asOfDate: "2026-10-03" }).products.plans[0]?.stage).toBe("during_treatment");
   });
 
+  test("the recent-surgery exception controls eligibility and leaves the course duration intact", () => {
+    const rule = definition();
+    const products = rule.carePlanGuidance!.products;
+    const recent = products.notes.find(row => row.kind === "surgery_done_liss")!;
+    const facts: CarePlanFacts = { ...base, treatmentStatusId: "treatment_status_under_treatment",
+      surgicalStatusId: "cancer_surgical_status_done", surgeryDate: "2026-10-04", dietPreferenceId: "non_vegetarian" };
+    recent.match!.withinDays = 2;
+    expect(resolveCarePlanGuidance(rule, facts).products.plans[0]?.stage).toBe("during_treatment");
+    recent.match!.withinDays = 10;
+    expect(resolveCarePlanGuidance(rule, { ...facts, asOfDate: "2026-10-12" }).products)
+      .toMatchObject({ plans: [{ stage: "surgical", durationAmount: 30 }], notes: [{ kind: "surgery_done_liss" }] });
+    delete recent.match;
+    expect(resolveCarePlanGuidance(rule, facts).products.plans[0]?.stage).toBe("surgical");
+    expect(resolveCarePlanGuidance(rule, { ...facts, asOfDate: "2026-10-12" }).products.plans[0]?.stage).toBe("during_treatment");
+    recent.enabled = false;
+    expect(resolveCarePlanGuidance(rule, facts).products.plans[0]?.stage).toBe("during_treatment");
+    expect(resolveCarePlanGuidance(rule, { ...facts, surgeryDate: null }).products.plans[0]?.stage).toBe("during_treatment");
+    products.notes = products.notes.filter(row => row.id !== recent.id);
+    expect(resolveCarePlanGuidance(rule, facts).products.plans[0]?.stage).toBe("during_treatment");
+  });
+
   test("a scoped Protect replacement returns a single Invigour dose with its unit", () => {
     const rule = definition();
     const facts: CarePlanFacts = { ...base, riskCategoryId: "high", treatmentStatusId: "treatment_status_under_treatment", cancerTypeId: "cancer_19" };

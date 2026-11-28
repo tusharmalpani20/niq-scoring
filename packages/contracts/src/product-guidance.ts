@@ -111,7 +111,7 @@ export function productExceptionActionText(action: ProductExceptionAction): stri
     case "remove": return `Remove ${action.productName} from the product plan.`;
     case "limit": return `Limit ${action.productName} to at most ${action.maxQuantityPerDay} per day.`;
     case "replace": return `Replace ${action.productName} with ${action.replacementProductName}${action.matchSourceQuantity ? ` at the same daily quantity as ${action.productName}` : action.replacementQuantityPerDay === undefined ? "; replacement daily quantity requires clinician review" : ` at ${action.replacementQuantityPerDay} per day`}${action.unit ? ` (${action.unit})` : ""}${action.description ? ` (${action.description})` : ""}.`;
-    case "delay": return `Withhold ${action.productName} until the planned surgery date.`;
+    case "delay": return `Start ${action.productName} only after surgery.`;
     case "use_plan": return `Use the ${action.stage.replaceAll("_", " ")} product plan when it is eligible.`;
   }
 }
@@ -152,7 +152,7 @@ export type ProductPlanItem = z.infer<typeof productPlanItemSchema>;
 
 /** Workbook-derived plans and guidance are versioned and editable with a rule. */
 export const productGuidanceSchema = z.object({
-  /** Maximum days since completed surgery when an after-surgery plan first matches. */
+  /** Eligibility cutoff for older versions without an explicit Recent surgery rule window. */
   surgicalEligibilityDays: z.number().int().nonnegative().max(3650).optional(),
   plans: z.array(z.object({
     id: ruleIdSchema,

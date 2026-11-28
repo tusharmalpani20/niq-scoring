@@ -89,7 +89,7 @@ export function exceptionPreview(row: Exception, surgeryOptions: Option[]): stri
     case "remove": result = `remove ${product(action.productName)} from the selected plan`; break;
     case "limit": result = `limit ${product(action.productName)} to ${action.maxQuantityPerDay || "a specified maximum"} per day`; break;
     case "replace": result = `replace ${product(action.productName)} with ${product(action.replacementProductName)}${action.matchSourceQuantity ? ` at the same daily quantity as ${product(action.productName)}` : action.replacementQuantityPerDay ? ` at ${action.replacementQuantityPerDay} per day` : "; ask the clinician to set the replacement quantity"}`; break;
-    case "delay": result = `delay ${product(action.productName)} until the planned surgery`; break;
+    case "delay": result = `start ${product(action.productName)} only after surgery`; break;
     case "use_plan": result = `use the ${stageOptions.find(stage => stage.id === action.stage)?.label ?? action.stage} product plan for the matched nutritional status`; break;
   }
   return `When ${when}, ${result}.`;
@@ -187,7 +187,7 @@ export function ProductExceptionEditor({ row, catalog, catalogError, onRetry, su
         {action.matchSourceQuantity && <p className="text-xs text-muted-foreground">The replacement uses the selected plan's quantity for {action.productName || "the replaced product"}. If that quantity is unknown, clinician review is required.</p>}
       </>}
       {action?.type === "remove" && <p className="text-xs text-muted-foreground">The product will be removed from the selected plan when this rule matches.</p>}
-      {action?.type === "delay" && <p className="text-xs text-muted-foreground">Use Cancer surgical status → Planned and a surgery window above. The product is delayed until that date.</p>}
+      {action?.type === "delay" && <p className="text-xs text-muted-foreground">Use Cancer surgical status → Planned and a surgery window above. Start the product only after surgery has taken place.</p>}
       {action?.type === "use_plan" && <Field label="Plan to use"><NativeSelect value={action.stage} onChange={event => updateAction({ ...action, stage: event.target.value as ProductStage })}>{stageOptions.map(stage => <option key={stage.id} value={stage.id}>{stage.label}</option>)}</NativeSelect></Field>}
     </section>
     <Field label="Additional explanation (optional)"><Textarea rows={3} value={row.guidance} onChange={event => patch({ guidance: event.target.value })} /></Field>

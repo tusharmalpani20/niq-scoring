@@ -105,13 +105,15 @@ test("a matched planned-surgery reminder reaches the report without a selected p
 
   const evidence = reportEvidence(definition, facts, classification, guidance);
   expect(requiredCoverageSources(evidence)).toContainEqual(expect.objectContaining({
-    id: reminderId, field: "treatmentAdvice", text: expect.stringContaining("begin Liss WH only after surgery"),
+    id: reminderId, field: "treatmentAdvice", text: "Planned surgery: Start Liss WH only after surgery.",
   }));
   expect(evidence.some(row => row.id.startsWith("rule:product:"))).toBe(false);
   const fallback = buildDeterministicReportFallback({ facts, classification, guidance, evidence });
   expect(fallback.narrative.treatmentAdvice.evidenceIds).toContain(reminderId);
   const text = fallback.narrative.treatmentAdvice.text.replaceAll("**", "");
-  expect(text).toContain("begin Liss WH only after surgery");
+  expect(text).toContain("Start Liss WH only after surgery.");
+  expect(text.match(/Liss WH/g)).toHaveLength(1);
+  expect(text).not.toContain("planned surgery date");
   expect(text).not.toMatch(/\b(?:sachets?|scoops?|per day)\b/i);
 
   for (const excludedFacts of [

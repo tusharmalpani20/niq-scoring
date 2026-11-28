@@ -90,6 +90,11 @@ function reportPlan(plan: ProductPlan, facts: CarePlanFacts, relativePreConditio
 function reportNote(row: ProductNote): PublicProductNote {
   const { sourceText: _sourceText, ...safe } = row;
   const action = noteAction(row);
+  // The workbook reminder restates the delay action. Keep custom explanations.
+  if (row.kind === "surgery_planned_liss" && action?.type === "delay"
+    && safe.guidance === "If surgery is planned within a week, begin Liss WH only after surgery. Do not consume Liss WH before surgery.") {
+    safe.guidance = "";
+  }
   return action ? { ...safe, action } : safe;
 }
 
@@ -138,7 +143,16 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
   const surgicalPlan = planFor("surgical");
   const preTreatmentDays = preTreatmentPlan ? productDurationDays(preTreatmentPlan) : null;
   const surgicalDays = surgicalPlan ? productDurationDays(surgicalPlan) : null;
-  const surgeryWindow = surgicalDays === null ? null : Math.min(surgicalDays, config.products.surgicalEligibilityDays ?? surgicalDays);
+  const recentSurgeryRule = allNotes.find(row => {
+    if (row.kind !== "surgery_done_liss") return false;
+    const match = row.match ?? defaultProductNoteMatch(row.kind);
+    const action = noteAction(row);
+    return match.fieldId === "cancer_surgical_status" && match.optionId === "cancer_surgical_status_done"
+      && action?.type === "use_plan" && action.stage === "surgical";
+  });
+  // The legacy cutoff is only used for versions saved before the rule had its own window.
+  const surgeryWindow = surgicalDays === null || !recentSurgeryRule ? null
+    : Math.min(surgicalDays, recentSurgeryRule.match?.withinDays ?? config.products.surgicalEligibilityDays ?? surgicalDays);
   const relativePreConditioning = config.preConditioningStartPolicy === "relative_guidance";
   const untilTreatment = facts.asOfDate && facts.plannedTreatmentStartDate ? daysBetween(facts.asOfDate, facts.plannedTreatmentStartDate) : null;
   const applicableTreatmentStage = treatmentStage === "pre_conditioning" && !relativePreConditioning && (untilTreatment === null || preTreatmentDays === null || untilTreatment < 0 || untilTreatment > preTreatmentDays)
@@ -147,6 +161,7 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
   const untilSurgery = facts.asOfDate && facts.plannedSurgeryDate ? daysBetween(facts.asOfDate, facts.plannedSurgeryDate) : null;
   const recentSurgery = facts.surgicalStatusId === "cancer_surgical_status_done" && sinceSurgery !== null && surgeryWindow !== null && sinceSurgery >= 0 && sinceSurgery <= surgeryWindow;
   const matchesNote = (row: ProductNote) => {
+    if (row === recentSurgeryRule) return recentSurgery;
     const match = row.match ?? (row.kind === "custom" ? null : defaultProductNoteMatch(row.kind));
     if (!match) return false;
     const answer = match.fieldId === "cancer_type" ? facts.cancerTypeId
@@ -168,7 +183,7 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
   const relevantToCandidate = (row: ProductNote) => {
     const action = noteAction(row);
     if (!action) return false;
-    if (row.kind === "surgery_done_liss") return recentSurgery && chosenCandidates.length === 1
+    if (row.kind === "surgery_done_liss") return row === recentSurgeryRule && recentSurgery && chosenCandidates.length === 1
       && chosenCandidates[0]?.stage === "surgical" && facts.dietPreferenceId === "non_vegetarian";
     if (row.kind === "surgery_planned_liss") return facts.dietPreferenceId === "non_vegetarian";
     if (action.type === "recommend") return chosenCandidates.length > 0;
@@ -178,7 +193,7 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
   const selectedNotes = allNotes.filter(row => matchesNote(row) && relevantToCandidate(row));
   const visibleNotes = selectedNotes.map(reportNote);
   const base = { nutritionalStatus, treatmentGuidance, coMorbidities };
-  if (facts.surgicalStatusId === "cancer_surgical_status_done" && !facts.surgeryDate) {
+  if (surgeryWindow !== null && facts.surgicalStatusId === "cancer_surgical_status_done" && !facts.surgeryDate) {
     return { ...base, products: { status: "facts_required", plans: [], notes: visibleNotes, reason: "Surgery date is needed to check the Surgical plan window." } };
   }
   if (treatmentStage === "pre_conditioning" && !relativePreConditioning && !facts.plannedTreatmentStartDate && !recentSurgery) {
