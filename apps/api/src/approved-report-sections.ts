@@ -103,38 +103,36 @@ function classOnlyCycleText(guidance: string, heading: string): string {
   return safe ? `${prefix}${safe}` : "";
 }
 
-type CycleWindow = { label: string; startDay: number; endDay: number; classLabel: string; phase: string };
+type CycleEffect = { label: string; classLabel: string; phase: string };
 
 function daySpan(text: string, cycleDays: number) {
-  const match = /\bD(\d{1,2})(?:\s*[–—-]\s*D?(\d{1,2}))?\b/iu.exec(text);
+  const match = /\b(?:(peak|from about|about|from)\s+)?D(\d{1,2})(?:\s*[–—-]\s*D?(\d{1,2}))?\b/iu.exec(text);
   if (!match) return undefined;
-  const startDay = Number(match[1]);
-  const endDay = Number(match[2] ?? match[1]);
-  return startDay <= endDay && endDay <= cycleDays ? { startDay, endDay } : null;
+  const startDay = Number(match[2]);
+  const endDay = Number(match[3] ?? match[2]);
+  const qualifier = match[1]?.toLowerCase() as "peak" | "about" | "from about" | "from" | undefined;
+  return startDay <= endDay && endDay <= cycleDays
+    ? { startDay, endDay, ...(qualifier ? { qualifier } : {}) }
+    : null;
 }
 
-function cycleWatchWindows(guidance: string, heading: string, classLabel: string, guide: {
-  days: number; phases: { label: string; startDay: number; endDay: number }[];
-}): CycleWindow[] {
+function cycleWatchEffects(guidance: string, heading: string, classLabel: string, days: number) {
   const phase = /^(Pre-cycle|Hot zone|Nadir|Recovery|Late \/ cumulative)/iu.exec(heading)?.[1];
   if (!phase) return [];
   const watch = guidance.replace(cycleToxicityPrefix, "");
   if (watch === guidance) return [];
-  const timedPhase = /^(?:hot zone|nadir|recovery)$/iu.test(phase);
-  const fallback = timedPhase ? daySpan(heading, guide.days) ??
-    guide.phases.find(item => item.label.toLowerCase() === phase.toLowerCase()) : undefined;
-  return watch.split(/[,;\n]\s*(?![^()]*\))/u).flatMap(item => {
+  return watch.split(/[,;\n]\s*(?![^()]*\))/u).flatMap((item): Array<CycleEffect & { timing?: NonNullable<ReturnType<typeof daySpan>> }> => {
     const value = item.trim().replace(/[.]+$/u, "");
     if (!value || /^(?:baseline|assess|review|monitor|check|record|track)\b/iu.test(value)) return [];
-    const explicit = daySpan(value, guide.days);
-    const span = explicit === undefined ? fallback : explicit;
-    if (!span) return [];
+    const timing = daySpan(value, days);
+    // An out-of-cycle date still belongs to the source panel, with its original wording.
+    if (timing === null || (!timing && !/^(?:hot zone|nadir|recovery)$/iu.test(phase))) return [];
     let label = value
-      .replace(/\s*\((?:(?:peak|about|from)\s+)?D\d{1,2}(?:\s*[–—-]\s*D?\d{1,2})?\)/giu, "")
-      .replace(/\s*\b(?:(?:peak|about|from)\s+)?D\d{1,2}(?:\s*[–—-]\s*D?\d{1,2})?$/iu, "").trim();
+      .replace(/\s*\((?:(?:peak|from about|about|from)\s+)?D\d{1,2}(?:\s*[–—-]\s*D?\d{1,2})?\)/giu, "")
+      .replace(/\s*\b(?:(?:peak|from about|about|from)\s+)?D\d{1,2}(?:\s*[–—-]\s*D?\d{1,2})?$/iu, "").trim();
     if (!label) return [];
     label = label[0]!.toLocaleUpperCase() + label.slice(1);
-    return [{ label, classLabel, phase, startDay: span.startDay, endDay: span.endDay }];
+    return [{ label, classLabel, phase, ...(timing ? { timing } : {}) }];
   });
 }
 
@@ -155,9 +153,12 @@ function matchedCycle(definition: FinalAssessmentDefinition, facts: Facts, drugC
     const note = section.note ? classOnlyAdvice(section.note) : "";
     return [{ classId: cls.id, section: { id: section.id, title: cls.label, ...(note ? { note } : {}), panels } }];
   });
-  const windows = matches.flatMap(({ classId, section }) => cytotoxicCycleClasses.has(classId)
-    ? section.panels.flatMap(({ heading, guidance }) => cycleWatchWindows(guidance, heading, section.title, guide))
+  const effects = matches.flatMap(({ classId, section }) => cytotoxicCycleClasses.has(classId)
+    ? section.panels.flatMap(({ heading, guidance }) => cycleWatchEffects(guidance, heading, section.title, guide.days))
     : []);
+  const windows = effects.flatMap(({ timing, ...effect }) => timing ? [{ ...effect, ...timing }] : [])
+    .sort((a, b) => a.startDay - b.startDay || a.endDay - b.endDay);
+  const phaseEffects = effects.flatMap(({ timing, ...effect }) => timing ? [] : [effect]);
   const sections = matches.map(match => match.section);
   // The workbook cites its sources at the guide level, separately from toxicity rules.
   const referenceIds = config.references.map(ref => `cycle:${ref.id}`);
@@ -166,7 +167,7 @@ function matchedCycle(definition: FinalAssessmentDefinition, facts: Facts, drugC
   const overview = [...sentenceSplitter.segment(guide.overview)].map(item => item.segment.trim())
     .filter(sentence => !namedCancerDrug.test(sentence)).join(" ");
   return { days: guide.days, overview, phases: guide.phases, sections, referenceIds,
-    ...(windows.length ? { windows } : {}), ...(actions.length ? { actions } : {}) };
+    ...(windows.length ? { windows } : {}), ...(phaseEffects.length ? { phaseEffects } : {}), ...(actions.length ? { actions } : {}) };
 }
 
 function positiveObservation(facts: Facts, id: string): number | undefined {

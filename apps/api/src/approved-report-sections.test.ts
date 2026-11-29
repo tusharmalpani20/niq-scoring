@@ -46,8 +46,8 @@ function fixture() {
         { id: "taxanes", title: "1. Taxanes (paclitaxel, docetaxel)",
           panels: [
             { heading: "Pre-cycle", guidance: "Toxicities: Steroid-premedication hyperglycaemia (D0–2)" },
-            { heading: "Hot zone", guidance: "TOXICITIES / WATCH\nFluid retention (docetaxel), acute nausea (peak D1–3), taste change, extended effect (D25)" },
-            { heading: "Nadir", guidance: "Toxicities: mucositis, fluid retention (docetaxel)" },
+            { heading: "Hot zone", guidance: "TOXICITIES / WATCH\nFluid retention (docetaxel), acute nausea (peak D1–5), myalgia, extended effect (D25)" },
+            { heading: "Nadir", guidance: "Toxicities: neutropenia, mucositis and diarrhoea (D5–12), taste change (D2–14), fluid retention (docetaxel)" },
           ] },
         { id: "parp_inhibitors", title: "PARP inhibitors",
           panels: [{ heading: "Nadir", guidance: "Different class." }] },
@@ -90,12 +90,19 @@ test("the approved report matches the selected cycle and workbook variant, with 
     version: 1,
     cycle: { days: 21, phases: [{ label: "Hot zone", endDay: 6 }, { label: "Nadir", startDay: 7 }],
       overview: "Timing varies with the treatment schedule. Immune-related effects can occur at any time.",
-      sections: [{ title: "Taxanes", panels: expect.arrayContaining([{ heading: "Nadir", guidance: "Toxicities: mucositis" }]) }],
+      sections: [{ title: "Taxanes", panels: expect.arrayContaining([
+        { heading: "Nadir", guidance: "Toxicities: neutropenia, mucositis and diarrhoea (D5–12), taste change (D2–14)" },
+        { heading: "Hot zone", guidance: "TOXICITIES / WATCH\nacute nausea (peak D1–5), myalgia, extended effect (D25)" },
+      ]) }],
       windows: [
         { label: "Steroid-premedication hyperglycaemia", startDay: 0, endDay: 2, phase: "Pre-cycle", classLabel: "Taxanes" },
-        { label: "Acute nausea", startDay: 1, endDay: 3, phase: "Hot zone", classLabel: "Taxanes" },
-        { label: "Taste change", startDay: 1, endDay: 6, phase: "Hot zone", classLabel: "Taxanes" },
-        { label: "Mucositis", startDay: 7, endDay: 14, phase: "Nadir", classLabel: "Taxanes" },
+        { label: "Acute nausea", startDay: 1, endDay: 5, phase: "Hot zone", classLabel: "Taxanes", qualifier: "peak" },
+        { label: "Taste change", startDay: 2, endDay: 14, phase: "Nadir", classLabel: "Taxanes" },
+        { label: "Mucositis and diarrhoea", startDay: 5, endDay: 12, phase: "Nadir", classLabel: "Taxanes" },
+      ],
+      phaseEffects: [
+        { label: "Myalgia", phase: "Hot zone", classLabel: "Taxanes" },
+        { label: "Neutropenia", phase: "Nadir", classLabel: "Taxanes" },
       ] },
     drugClassRows: [
       { id: "workbook_5", classId: "taxanes", riskDots: 3, intervention: "Saved guidance for moderately_nourished.", referenceIds: ["drug:1"] },
