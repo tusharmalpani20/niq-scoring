@@ -13,7 +13,7 @@ import { MAX_REPORT_JOB_ATTEMPTS, type ReportContentJobStore } from "./report-co
 import { withReportProductImages } from "./report-product-images";
 import { buildDeterministicReportFallback, ReportFallbackError } from "./report-fallback";
 import { manageReportAgents } from "./report-manager";
-import { buildApprovedReportEditorial, rankApprovedReportEditorial } from "./report-approved-editorial";
+import { buildApprovedReportEditorial } from "./report-approved-editorial";
 import { writeApprovedReportNarrative } from "./report-approved-narrative";
 import { approvedFoodCandidates, approvedFoodGuideContext, buildApprovedFoodGuide } from "./report-approved-food";
 import { relevantReportGlossary } from "./approved-report-sections";
@@ -198,10 +198,10 @@ export function installReportAiRoutes(app: Hono, options: {
             foodCandidates, writerPrompt: aiConfig.writerPrompt, reviewerPrompt: aiConfig.reviewerPrompt });
           if (!written) return await fallbackResponse({ code: "EDITORIAL_REVIEW_EXHAUSTED" });
           const { patientPlan, clinicianManagement, foodApprovedIds, ...editorialNarrative } = written;
-          const editorial = await rankApprovedReportEditorial({ classification, evidence, narrative: editorialNarrative,
+          const editorial = buildApprovedReportEditorial({ classification, evidence, narrative: editorialNarrative,
             drugClassRows: baseline.guidance.approvedSections?.drugClassRows ?? [], ...(patientPlan ? { patientPlan } : {}),
             ...(clinicianManagement ? { clinicianManagement } : {}),
-            ...(foodContext ? { foodGuide: buildApprovedFoodGuide(foodContext, foodApprovedIds) } : {}) }, invoke);
+            ...(foodContext ? { foodGuide: buildApprovedFoodGuide(foodContext, foodApprovedIds) } : {}) });
           const response = { runId, status: "READY" as const, assessmentReference: binding.assessmentReference,
             resultReference: input.resultReference, ruleVersionId: rule.id, checksum: binding.checksum,
             classification: { id: classification.id, label: classification.label }, model: provider?.model ?? REPORT_AI_ACTIVE_MODEL,

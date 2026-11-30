@@ -90,10 +90,6 @@ function fixtureManager(system: string, user: string, schema: Record<string, unk
     return { retainedIssueIndexes: issues ? (JSON.parse(issues) as Array<{ index: number }>).map(issue => issue.index) : [] };
   }
   if (properties?.decision) return { decision: "approve", issues: [] };
-  if (properties?.priorityIds) {
-    const input = JSON.parse(user) as { count: number; candidates: { id: string }[] };
-    return { priorityIds: input.candidates.slice(0, input.count).map(item => item.id) };
-  }
   if (properties?.accepted) return { accepted: true, issues: [] };
   throw new Error(`Unexpected manager fixture schema: ${system}`);
 }
