@@ -82,6 +82,19 @@ describe("care plan guidance from the versioned workbooks", () => {
     expect(resolveCarePlanGuidance(rule, { ...base, treatmentStatusId: "treatment_status_palliative_care" }).products.plans).toEqual([]);
   });
 
+  test("requires a recorded cancer type even when the plan has no cancer-specific exceptions", () => {
+    const rule = definition();
+    rule.carePlanGuidance!.products.notes = [];
+    const assessment = { ...base, treatmentStatusId: "treatment_status_under_treatment" };
+    for (const cancerTypeId of [undefined, null, "cancer_unknown"]) {
+      const guidance = resolveCarePlanGuidance(rule, { ...assessment, cancerTypeId });
+      expect(guidance.nutritionalStatus).toBe("moderately_nourished");
+      expect(guidance.products).toEqual({ status: "facts_required", plans: [], notes: [],
+        reason: "Cancer type is needed before a supplement plan can be suggested." });
+    }
+    expect(resolveCarePlanGuidance(rule, assessment).products.status).toBe("selected");
+  });
+
   test("uses selected catalogue names for exceptions without confusing similar products", () => {
     const rule = definition();
     const plan = rule.carePlanGuidance!.products.plans.find(row => row.stage === "pre_conditioning" && row.nutritionalStatus === "moderately_nourished")!;

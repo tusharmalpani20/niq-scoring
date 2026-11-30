@@ -1,5 +1,6 @@
 import { evaluateGlimBmi, type NutritionalStatus } from "@niq-scoring/contracts/care-plan-guidance";
 import type { MatchedCarePlan } from "@niq-scoring/contracts/care-plan-resolver";
+import { hasRecordedCancerType } from "@niq-scoring/contracts/cancer-type-ids";
 import { kidneyProteinRules, type FinalAssessmentDefinition } from "@niq-scoring/contracts/final-assessment";
 import { productIdentityName, productPlanItems, type ProductPlan } from "@niq-scoring/contracts/product-guidance";
 import { toxicityWorkbookRiskDots } from "@niq-scoring/contracts/toxicity-workbook";
@@ -277,7 +278,7 @@ export function buildApprovedReportSections(definition: FinalAssessmentDefinitio
   ];
   const targets = nutritionTargets(definition, facts, riskCategoryId, currentWeightKg, bmi, heightCm);
   const phases = productPhaseMap(definition, products);
-  const otherSupplements = definition.carePlanGuidance?.otherSupplements;
+  const otherSupplements = hasRecordedCancerType(facts.cancerTypeId) ? definition.carePlanGuidance?.otherSupplements : undefined;
   const monitoring = buildApprovedMonitoring({
     rows: drugClassRows, cycle, supplementEntries: otherSupplements?.entries,
     productsSelected: products?.status === "selected" && products.plans.some(plan => productPlanItems(plan).length > 0),

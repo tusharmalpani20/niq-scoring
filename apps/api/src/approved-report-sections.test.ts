@@ -293,8 +293,31 @@ test("the approved report passes through saved supplement wording and blank calc
     references: [{ id: "ref_13", number: "13", text: "Saved micronutrient reference." }],
   };
   definition.carePlanGuidance!.otherSupplements = saved;
-  expect(matchedReportPacket(definition, facts, "moderate", date, [], "approved_niq").approvedSections?.otherSupplements).toEqual(saved);
+  expect(matchedReportPacket(definition, { ...facts, cancerTypeId: "cancer_1" }, "moderate", date, [], "approved_niq")
+    .approvedSections?.otherSupplements).toEqual(saved);
   expect(matchedReportPacket(definition, facts, "moderate", date).approvedSections).toBeUndefined();
+});
+
+test("the approved report has nutrition guidance and no supplement suggestions when cancer type is unknown", () => {
+  const { definition, facts } = fixture();
+  definition.carePlanGuidance!.otherSupplements = {
+    entries: [{ id: "b12", nutrient: "Vitamin B12", action: "Saved action.", referenceIds: [] }], references: [],
+  };
+  for (const cancerTypeId of [undefined, "cancer_unknown"]) {
+    const assessment = { ...facts, cancerTypeId, treatmentStatusId: "treatment_status_under_treatment" };
+    const classification = { id: "moderate", label: "Moderate Risk" };
+    expect(validateReportFacts(definition, assessment)).toBe(true);
+    const guidance = matchedReportPacket(definition, assessment, classification.id, date, [], "approved_niq");
+    expect(guidance.carePlan.products).toMatchObject({ status: "facts_required", plans: [], notes: [], catalog: [] });
+    expect(guidance.approvedSections?.productPhaseMap).toBeUndefined();
+    expect(guidance.approvedSections?.otherSupplements).toBeUndefined();
+    expect(guidance.approvedSections?.monitoring?.measurements?.some(row => row.id === "micronutrients")).not.toBe(true);
+    const evidence = reportEvidence(definition, assessment, classification, guidance);
+    const fallback = buildDeterministicReportFallback({ facts: assessment, classification, guidance, evidence });
+    expect(fallback.guidance.approvedSections?.nutritionTargets).toBeDefined();
+    expect(fallback.narrative.overallSummary.text).not.toBe("");
+    expect(fallback.narrative.treatmentAdvice.text).not.toContain("Es-Invigour");
+  }
 });
 
 test("ideal-body-weight adjustment uses the measured height and the selected risk band", () => {

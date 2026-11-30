@@ -8,6 +8,11 @@ export const cancerTypeIds = [
   "cancer_other", "cancer_unknown",
 ] as const;
 
+export function hasRecordedCancerType(value: string | null | undefined): boolean {
+  const id = value?.trim();
+  return Boolean(id && id !== "cancer_unknown");
+}
+
 // Keep these labels aligned with the Application assessment options.
 export const cancerTypeLabels: Record<(typeof cancerTypeIds)[number], string> = {
   cancer_1: "Breast cancer",

@@ -697,7 +697,7 @@ test("writer receives the sheet's Surgical scoop quantity and meal timing", asyn
   });
   const response = await call("report-content", request({ facts: {
     ...facts, assessmentDate: "2026-10-12", surgicalStatusId: "cancer_surgical_status_done",
-    surgeryDate: "2026-10-10", dietPreferenceId: "non_vegetarian",
+    surgeryDate: "2026-10-10", dietPreferenceId: "non_vegetarian", cancerTypeId: "cancer_1",
   } }));
   expect(response.status).toBe(200);
   const plan = (await response.json()).guidance.carePlan.products.plans[0];
@@ -1263,6 +1263,24 @@ const approvedTestEdition = {
   effectsAdvice: omittedPart,
 };
 const acceptedApprovedEdition = Object.fromEntries(Object.keys(approvedTestEdition).map(field => [field, { accepted: true, reason: "" }]));
+
+test("an approved report job completes without a supplement plan when cancer type is unknown", async () => {
+  const f = await setup(step => step === "reviewer" ? acceptedApprovedEdition : approvedTestEdition);
+  const submission = await f.call("report-content/jobs", f.request({ reportFormat: "approved_niq", facts: {
+    ...f.facts, treatmentTypeIds: ["current_cancer_treatment_chemotherapy"],
+    treatmentStatusId: "treatment_status_under_treatment", cancerTypeId: "cancer_unknown",
+  } }));
+  expect(submission.status).toBe(202);
+  const { runId } = await submission.json();
+  await f.jobTick();
+  const result = await f.app.request(`/v1/assessments/report-content/jobs/${runId}`, { headers: { authorization: `Bearer ${f.token}` } });
+  expect(await result.json()).toMatchObject({ status: "READY", response: {
+    status: "READY", issues: [], guidance: { carePlan: { products: {
+      status: "facts_required", plans: [], notes: [], catalog: [],
+      reason: "Cancer type is needed before a supplement plan can be suggested.",
+    } } },
+  } });
+});
 
 test("approved durable provider retries resume completed calls on the same run", async () => {
   let time = new Date("2026-01-02T00:00:00Z");

@@ -74,7 +74,7 @@ test("report packet applies only the approved legacy Invigour preparation correc
   plan.productNames = ["Es-Invigour"];
   const facts = reportContentRequestSchema.parse({ assessmentReference: "a", resultReference: "r", idempotencyKey: "prep-test", facts: {
     reviewedScore: 23, treatmentTypeIds: [], drugClassIds: [], confirmedToxicityIds: [], assessmentDate: "2026-10-15",
-    treatmentStatusId: "treatment_status_newly_diagnosed", plannedTreatmentStartDate: "2026-10-20",
+    treatmentStatusId: "treatment_status_newly_diagnosed", plannedTreatmentStartDate: "2026-10-20", cancerTypeId: "cancer_1",
   } }).facts;
   const corrected = matchedReportPacket(definition, facts, "moderate", facts.assessmentDate);
   expect(corrected.carePlan.products.plans[0]?.items?.[0]).toEqual({ ...plan.items[0]!, preparation: "Mix 1 sachet in 150 mL water and consume immediately after preparation." });

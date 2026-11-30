@@ -1,4 +1,5 @@
 import type { FinalAssessmentDefinition } from "./final-assessment";
+import { hasRecordedCancerType } from "./cancer-type-ids";
 import { RADIOTHERAPY_TREATMENT_ID, type CarePlanGuidance, type NutritionalStatus } from "./care-plan-guidance";
 import { guidancePresentationText } from "./guidance-presentation";
 import { defaultProductExceptionAction, defaultProductNoteMatch, productDurationDays, productIdentityName, productPlanItems, productPlanSnapshot, type ProductExceptionAction } from "./product-guidance";
@@ -136,6 +137,12 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
     .map(row => ({ ...row, treatmentTypeId: row.treatmentTypeId ?? RADIOTHERAPY_TREATMENT_ID }));
   const coMorbidities = config.products.comorbidities.filter(row => row.enabled && conditions.has(row.conditionId)).map(reportCoMorbidity);
 
+  const base = { nutritionalStatus, treatmentGuidance, coMorbidities };
+  if (!hasRecordedCancerType(facts.cancerTypeId)) {
+    return { ...base, products: { status: "facts_required", plans: [], notes: [],
+      reason: "Cancer type is needed before a supplement plan can be suggested." } };
+  }
+
   const allNotes = config.products.notes.filter(row => row.enabled);
   const treatmentStage = facts.treatmentStatusId ? stageFromStatus[facts.treatmentStatusId] : null;
   const planFor = (stage: ProductPlan["stage"]) => config.products.plans.find(row => row.enabled && row.stage === stage && row.nutritionalStatus === nutritionalStatus);
@@ -192,7 +199,6 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
   };
   const selectedNotes = allNotes.filter(row => matchesNote(row) && relevantToCandidate(row));
   const visibleNotes = selectedNotes.map(reportNote);
-  const base = { nutritionalStatus, treatmentGuidance, coMorbidities };
   if (surgeryWindow !== null && facts.surgicalStatusId === "cancer_surgical_status_done" && !facts.surgeryDate) {
     return { ...base, products: { status: "facts_required", plans: [], notes: visibleNotes, reason: "Surgery date is needed to check the Surgical plan window." } };
   }
@@ -205,8 +211,7 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
   // the base dose until all relevant exception conditions can be evaluated.
   const unresolvedMatch = allNotes.find(row => relevantToCandidate(row) && (() => {
     const match = row.match ?? (row.kind === "custom" ? null : defaultProductNoteMatch(row.kind));
-    if (!match) return false;
-    if (match.fieldId === "cancer_type") return !facts.cancerTypeId;
+    if (!match || match.fieldId === "cancer_type") return false;
     if (match.fieldId === "diet_preference") return !facts.dietPreferenceId;
     return !facts.surgicalStatusId || match.withinDays !== undefined &&
       (match.optionId === "cancer_surgical_status_done" ? !facts.surgeryDate : !facts.plannedSurgeryDate)
@@ -214,9 +219,8 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
   })());
   if (unresolvedMatch) {
     const match = unresolvedMatch.match ?? defaultProductNoteMatch(unresolvedMatch.kind);
-    const reason = match.fieldId === "cancer_type" ? "Cancer type is needed to check product exceptions."
-      : match.fieldId === "diet_preference" ? "Diet preference is needed to check product exceptions."
-        : "Surgery status and its date are needed to check product exceptions.";
+    const reason = match.fieldId === "diet_preference" ? "Diet preference is needed to check product exceptions."
+      : "Surgery status and its date are needed to check product exceptions.";
     return { ...base, products: { status: "facts_required", plans: [], notes: visibleNotes, reason } };
   }
   if (hasLissPlan && !facts.dietPreferenceId) {
