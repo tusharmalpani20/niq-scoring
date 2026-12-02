@@ -18,6 +18,7 @@ export type PublicFinalAssessment = {
     classes: Array<{ id: string; label: string }>;
     suggestions: Array<{ cancerTypeId: string | null; treatmentTypeId: string; classId: string }>;
   };
+  foodRestrictionConfig?: { options: Array<{ id: string; label: string }> };
 };
 
 /** Allowlist renderer data: adding an internal field must never expose it automatically. */
@@ -51,6 +52,9 @@ export function publicQuestionnaire(definition: RuleDefinition | FinalAssessment
     ...(definition.drugClassConfig ? { drugClassConfig: {
       classes: definition.drugClassConfig.classes.map(drugClass => ({ id: drugClass.id, label: drugClass.label })),
       suggestions: definition.drugClassConfig.suggestions.map(suggestion => ({ cancerTypeId: suggestion.cancerTypeId, treatmentTypeId: suggestion.treatmentTypeId, classId: suggestion.classId })),
+    } } : {}),
+    ...(definition.foodRestrictionConfig ? { foodRestrictionConfig: {
+      options: definition.foodRestrictionConfig.options.map(({ id, label }) => ({ id, label })),
     } } : {}),
   };
   return {

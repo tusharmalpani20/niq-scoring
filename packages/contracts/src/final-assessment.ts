@@ -129,6 +129,38 @@ export const drugClassConfigSchema = z.object({
   suggestions: z.array(z.object({ cancerTypeId: ruleIdSchema.nullable(), treatmentTypeId: ruleIdSchema, classId: ruleIdSchema }).strict()).max(2000),
 }).strict();
 
+/** Assessment context for food guidance. These choices never earn scoring points. */
+export function foodRestrictionOptionId(label: string): string {
+  return label.trim().toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "")
+    .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80);
+}
+
+const defaultFoodRestrictionLabels: Readonly<Record<string, string | undefined>> = {
+  lactose: "Lactose intolerance",
+  gluten: "Gluten sensitivity",
+};
+const reservedFoodRestrictionIds = new Set(["other_allergy", "other_intolerance", "other_food_allergy", "other_food_intolerance"]);
+export const foodRestrictionConfigSchema = z.object({
+  options: z.array(z.object({
+    id: ruleIdSchema.refine(id => !reservedFoodRestrictionIds.has(id), "This identifier is reserved for write-in choices."),
+    label: z.string().trim().min(1).max(100),
+  }).strict()).max(50),
+}).strict().superRefine(({ options }, context) => {
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  options.forEach(({ id, label }, index) => {
+    const name = label.normalize("NFKC").toLocaleLowerCase();
+    const defaultLabel = Object.hasOwn(defaultFoodRestrictionLabels, id) ? defaultFoodRestrictionLabels[id] : undefined;
+    if (defaultLabel ? label !== defaultLabel : id !== foodRestrictionOptionId(label)) {
+      context.addIssue({ code: "custom", path: ["options", index, "label"], message: "A food restriction identifier must match its label." });
+    }
+    if (ids.has(id)) context.addIssue({ code: "custom", path: ["options", index, "id"], message: "Each food restriction needs a unique identifier." });
+    if (names.has(name)) context.addIssue({ code: "custom", path: ["options", index, "label"], message: "Each food restriction needs a unique label." });
+    ids.add(id);
+    names.add(name);
+  });
+});
+
 /** Versioned source guidance for report composition. Toxicities describe possibilities. */
 export const TOXICITY_SYMPTOM_FIELD_IDS = ["gastrointestinal_symptoms", "dietary_symptoms", "appetite_status"] as const;
 export const TOXICITY_NON_SYMPTOM_OPTION_IDS = ["dietary_symptoms_no_problem", "appetite_status_normal"] as const;
@@ -296,6 +328,7 @@ export const finalAssessmentDefinitionSchema = z.object({
   stressScoring: stressScoringConfigSchema.optional(),
   // Optional so historical versions remain readable without rewriting their definition.
   drugClassConfig: drugClassConfigSchema.optional(),
+  foodRestrictionConfig: foodRestrictionConfigSchema.optional(),
   // Historical rule versions predate report guidance and remain readable.
   reportGuidance: reportGuidanceSchema.optional(),
   // Later guidance layers are optional so pinned historical versions keep their meaning.

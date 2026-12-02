@@ -270,6 +270,35 @@ describe("rule management API", () => {
       { id: "term_duplicate", term: " example term ", definition: "Another sample definition." }] };
     expect((await request(`/${draft.id}`, "PUT", { revision: reopened.revision, definition: duplicate })).status).toBe(400);
   });
+  test("publishes food restriction choices only with their assessment rule version", async () => {
+    const { create, request } = setup();
+    const original = await create("Original assessment", { template: "final_assessment" });
+    let draft = await create("Food restriction assessment", { duplicateId: original.id });
+    const foodRestrictionConfig = { options: [{ id: "lactose", label: "Lactose intolerance" }, { id: "soy", label: "Soy" }] };
+    const definition = { ...(draft.definition as FinalAssessmentDefinition), foodRestrictionConfig };
+    for (const options of [
+      [...foodRestrictionConfig.options, foodRestrictionConfig.options[0]],
+      [{ id: "other_allergy", label: "Other allergy" }],
+      [{ id: "lactose", label: "Fish allergy" }],
+      [{ id: "soy", label: "Fish" }],
+    ]) {
+      expect((await request(`/${draft.id}`, "PUT", { revision: draft.revision, definition: { ...definition, foodRestrictionConfig: { options } } })).status).toBe(400);
+    }
+    const saved = await request(`/${draft.id}`, "PUT", { revision: draft.revision, definition });
+    expect(saved.status).toBe(200);
+    draft = await saved.json() as RuleRecord;
+    for (const action of ["validate", "approve", "activate"]) {
+      const result = await request(`/${draft.id}/${action}`, "POST", { revision: draft.revision, ...(action === "activate" ? { makeDefault: true } : {}) });
+      expect(result.status).toBe(200);
+      draft = await result.json() as RuleRecord;
+    }
+    expect(draft).toMatchObject({ lifecycle: "ACTIVE", isDefault: true });
+    const originalView = publicQuestionnaire(original.definition as FinalAssessmentDefinition);
+    if (originalView.formatVersion !== 2) throw new Error("Final assessment fixture required");
+    expect(publicQuestionnaire(draft.definition as FinalAssessmentDefinition)).toEqual({ ...originalView, foodRestrictionConfig });
+    const prior = await (await request(`/${original.id}`)).json() as RuleRecord;
+    expect(publicQuestionnaire(prior.definition as FinalAssessmentDefinition)).not.toHaveProperty("foodRestrictionConfig");
+  });
   test("mutation responses include the recorded lifecycle history", async () => {
     const context = setup();
     const input = { name: "Audit response", template: "spreadsheet", requestId: crypto.randomUUID() };
