@@ -19,6 +19,7 @@ export type ApprovedFoodGuide = {
   careNotes?: Tip[];
   sources: Source[];
   allergyStatus: FoodRestrictions["status"];
+  exclusions?: FoodRestrictions["exclusions"];
 };
 
 const dietSource = { id: "assessment_diet_preference", title: "Recorded diet preference" };
@@ -117,10 +118,10 @@ export function buildApprovedFoodGuide(context: FoodGuideContext, approvedIds?: 
   if (restrictions.status === "unresolved") {
     careNotes.push(tip(restrictionSource, "Confirm the foods and ingredients to avoid with your care team before using a food guide."));
   } else if (restrictions.status === "recorded" && restrictions.exclusions.length) {
-    const names = restrictions.exclusions.filter(tag => !(tag === "lactose" && restrictions.exclusions.includes("milk"))
-      && !(tag === "wheat" && restrictions.exclusions.includes("gluten"))).map(displayExclusion);
+    const names = restrictions.exclusions.map(displayExclusion);
+    const list = new Intl.ListFormat("en-GB");
     for (let start = 0; start < names.length; start += 5) {
-      limit.push(tip(restrictionSource, `Check labels and follow the recorded restrictions for ${names.slice(start, start + 5).join(", ")}.`));
+      limit.push(tip(restrictionSource, `Avoid foods containing ${list.format(names.slice(start, start + 5))}, as recorded in your food restrictions. Check ingredient labels.`));
     }
   }
   if (restrictions.status !== "unresolved" && diet && dietLimits[diet]) limit.push(tip(dietSource, dietLimits[diet]!));
@@ -163,5 +164,6 @@ export function buildApprovedFoodGuide(context: FoodGuideContext, approvedIds?: 
   else if (diet && !chosen.length && !kidney && restrictions.status !== "unresolved")
     careNotes.push(tip(restrictionSource, "Ask your care team which foods suit your recorded diet and restrictions."));
   return { plateGroups, proteinLadder, eatMore, limit: restrictions.status === "unresolved" ? [] : limit,
-    ...(careNotes.length ? { careNotes } : {}), sources: [...bySource.values()], allergyStatus: restrictions.status };
+    ...(careNotes.length ? { careNotes } : {}), sources: [...bySource.values()], allergyStatus: restrictions.status,
+    ...(restrictions.status === "recorded" && restrictions.exclusions.length ? { exclusions: restrictions.exclusions } : {}) };
 }

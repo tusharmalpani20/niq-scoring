@@ -39,7 +39,8 @@ test("excludes recorded allergens and defers examples for unclear restrictions o
     status: "recorded", exclusions: ["milk", "soy"],
   } }, []));
   expect(restricted.proteinLadder.map(row => row.foodId)).toEqual(["cooked_lentils", "cooked_chickpeas", "cooked_mung_beans"]);
-  expect(restricted.limit[0]?.text).toContain("milk, soy");
+  expect(restricted.limit[0]?.text).toBe("Avoid foods containing milk and soy, as recorded in your food restrictions. Check ingredient labels.");
+  expect(restricted.exclusions).toEqual(["milk", "soy"]);
   const unresolved = buildApprovedFoodGuide(approvedFoodGuideContext({ dietPreferenceId, foodRestrictions: {
     status: "unresolved", exclusions: ["milk"],
   } }, []));
