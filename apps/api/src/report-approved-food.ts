@@ -117,21 +117,23 @@ export function buildApprovedFoodGuide(context: FoodGuideContext, approvedIds?: 
   if (kidney) careNotes.push(tip(kidneySource, "Ask your care team to confirm food choices and protein portions for the recorded kidney condition."));
   if (restrictions.status === "unresolved") {
     careNotes.push(tip(restrictionSource, "Confirm the foods and ingredients to avoid with your care team before using a food guide."));
-  } else if (restrictions.status === "recorded" && restrictions.exclusions.length) {
+  }
+  if (restrictions.exclusions.length) {
     const names = restrictions.exclusions.map(displayExclusion);
     const list = new Intl.ListFormat("en-GB");
     for (let start = 0; start < names.length; start += 5) {
       limit.push(tip(restrictionSource, `Avoid foods containing ${list.format(names.slice(start, start + 5))}, as recorded in your food restrictions. Check ingredient labels.`));
     }
   }
-  if (restrictions.status !== "unresolved" && diet && dietLimits[diet]) limit.push(tip(dietSource, dietLimits[diet]!));
-  // Add case-specific limits without replacing recorded exclusions or assigning
-  // a swallowing texture, a drug interaction or a therapeutic diet.
-  if (swallowingDifficulty && limit.length < 8) limit.push(tip(textureSource,
-    "Check with your care team before eating dry, crunchy or crumbly foods, such as crackers, whole nuts or seeds."));
-  if (nausea) {
-    if (limit.length < 8) limit.push(tip(nauseaSource, "Avoid strong food smells if they make your nausea worse."));
-    if (limit.length < 8) limit.push(tip(nauseaSource, "Limit fried or greasy foods if they make you feel sick."));
+  if (restrictions.status !== "unresolved") {
+    if (diet && dietLimits[diet]) limit.push(tip(dietSource, dietLimits[diet]!));
+    // Keep case-specific limits separate from the recorded exclusions.
+    if (swallowingDifficulty && limit.length < 8) limit.push(tip(textureSource,
+      "Check with your care team before eating dry, crunchy or crumbly foods, such as crackers, whole nuts or seeds."));
+    if (nausea) {
+      if (limit.length < 8) limit.push(tip(nauseaSource, "Avoid strong food smells if they make your nausea worse."));
+      if (limit.length < 8) limit.push(tip(nauseaSource, "Limit fried or greasy foods if they make you feel sick."));
+    }
   }
   if (!diet) careNotes.push(tip(dietSource, "Confirm your diet preference with your care team so they can suggest suitable foods."));
 
@@ -163,7 +165,7 @@ export function buildApprovedFoodGuide(context: FoodGuideContext, approvedIds?: 
     careNotes.push(tip(foodReviewSource, "Ask your care team to complete the food guide for your needs."));
   else if (diet && !chosen.length && !kidney && restrictions.status !== "unresolved")
     careNotes.push(tip(restrictionSource, "Ask your care team which foods suit your recorded diet and restrictions."));
-  return { plateGroups, proteinLadder, eatMore, limit: restrictions.status === "unresolved" ? [] : limit,
+  return { plateGroups, proteinLadder, eatMore, limit,
     ...(careNotes.length ? { careNotes } : {}), sources: [...bySource.values()], allergyStatus: restrictions.status,
-    ...(restrictions.status === "recorded" && restrictions.exclusions.length ? { exclusions: restrictions.exclusions } : {}) };
+    ...(restrictions.exclusions.length ? { exclusions: restrictions.exclusions } : {}) };
 }

@@ -43,11 +43,14 @@ test("excludes recorded allergens and defers examples for unclear restrictions o
   expect(restricted.exclusions).toEqual(["milk", "soy"]);
   const unresolved = buildApprovedFoodGuide(approvedFoodGuideContext({ dietPreferenceId, foodRestrictions: {
     status: "unresolved", exclusions: ["milk"],
-  } }, []));
+  } }, swallowing));
   expect(unresolved.plateGroups).toEqual([]);
   expect(unresolved.proteinLadder).toEqual([]);
   expect(unresolved.eatMore).toEqual([]);
-  expect(unresolved.careNotes?.[0]?.text).toContain("Confirm the foods and ingredients");
+  expect(unresolved.careNotes?.some(note => note.text.includes("Confirm the foods and ingredients"))).toBe(true);
+  expect(unresolved.exclusions).toEqual(["milk"]);
+  expect(unresolved.limit).toEqual([{ sourceId: "assessment_food_restrictions",
+    text: "Avoid foods containing milk, as recorded in your food restrictions. Check ingredient labels." }]);
   const renal = buildApprovedFoodGuide(approvedFoodGuideContext({ dietPreferenceId, coMorbidityIds: ["co_morbidities_kidney_disease"] }, []));
   expect(renal.proteinLadder).toEqual([]);
   expect(renal.careNotes?.[0]?.text).toContain("recorded kidney condition");
