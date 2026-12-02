@@ -1158,6 +1158,42 @@ test.each(["legacy", "approved_niq"] as const)("%s prompts exclude patient ident
   }
 });
 
+const timingCases = [
+  { kind: "relative", duration: "You can start these supplements 15 days before your treatment.", modelDuration: "15 days before your treatment", dates: ["2026-10-20"] },
+  { kind: "pinned", duration: "15 days before treatment (2026-10-05 to 2026-10-19, with treatment planned for 2026-10-20)",
+    modelDuration: "15 days before treatment", dates: ["2026-10-05", "2026-10-19", "2026-10-20"] },
+  { kind: "surgical", duration: "30 days after surgery (through 2026-11-09)",
+    modelDuration: "30 days after surgery", dates: ["2026-10-10", "2026-11-09"] },
+] as const;
+const timingFormatCases = timingCases.flatMap(timing => (["legacy", "approved_niq"] as const)
+  .map(format => [`${format} ${timing.kind}`, format, timing] as const));
+
+test.each(timingFormatCases)("%s keeps local calendar dates out of report agents", async (_name, format, timing) => {
+  const approved = format === "approved_niq";
+  const { call, request, facts, traces } = await setup(step => {
+    if (approved) return step === "reviewer" ? acceptedApprovedEdition : approvedTestEdition;
+    return step === "reviewer" ? { accepted: true, issues: [] } : safeNarrative;
+  }, definition => {
+    if (timing.kind === "pinned") delete definition.carePlanGuidance!.preConditioningStartPolicy;
+  });
+  const response = await call("report-content", request({ ...(approved ? { reportFormat: format } : {}), facts: {
+    ...facts, assessmentDate: "2026-10-12", cancerTypeId: "cancer_1",
+    ...(timing.kind === "surgical"
+      ? { surgicalStatusId: "cancer_surgical_status_done", surgeryDate: "2026-10-10", dietPreferenceId: "non_vegetarian" }
+      : { treatmentStatusId: "treatment_status_newly_diagnosed", plannedTreatmentStartDate: "2026-10-20" }),
+  } }));
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.guidance.carePlan.products).toMatchObject({ status: "selected", plans: [{ duration: timing.duration }] });
+  const trace = await traces.read(body.runId);
+  const calls = trace?.calls ?? [];
+  expect(calls.map(call => call.step)).toEqual(expect.arrayContaining(["writer", "reviewer"]));
+  expect(calls.find(call => call.step === "writer")?.user).toContain(timing.modelDuration);
+  expect(calls.find(call => call.step === "reviewer")?.user).toContain(timing.modelDuration);
+  const requests = JSON.stringify(calls.map(({ user, system, schema }) => ({ user, system, schema })));
+  for (const date of timing.dates) expect(requests).not.toContain(date);
+});
+
 test("provider payment failure uses the automatic verified rule fallback", async () => {
   const { call, request, runs } = await setup(() => { throw new ReportModelError("MODEL_PAYMENT_REQUIRED"); });
   const response = await call("report-content", request());
@@ -1402,7 +1438,7 @@ test("a queued approved job can recover across a compatible prompt-version rollo
     headers: { authorization: `Bearer ${f.token}` },
   })).json();
   expect(poll).toMatchObject({ status: "READY", attempts: 2, response: { generationMode: "AGENT", runId: run.id } });
-  expect(run.promptVersion).toEndWith("-approved-niq-18");
+  expect(run.promptVersion).toEndWith("-approved-niq-19");
   expect(runs.runs).toHaveLength(1);
 });
 

@@ -298,6 +298,21 @@ export function matchedReportPacket(definition: FinalAssessmentDefinition, facts
   };
 }
 
+// The resolver appends these calendar windows to patient-facing durations.
+// Keep the relative instruction intact in the model context.
+function modelProductDuration(duration: string): string {
+  return duration.replace(/ \((?:\d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}, with treatment planned for \d{4}-\d{2}-\d{2}|through \d{4}-\d{2}-\d{2})\)$/u, "");
+}
+
+export function reportPacketForModel(packet: ReturnType<typeof matchedReportPacket>): ReturnType<typeof matchedReportPacket> {
+  const products = packet.carePlan.products;
+  const planForModel = (plan: (typeof products.plans)[number]) => ({ ...plan, duration: modelProductDuration(plan.duration) });
+  return { ...packet, carePlan: { ...packet.carePlan, products: { ...products,
+    plans: products.plans.map(planForModel),
+    ...(products.choices ? { choices: products.choices.map(planForModel) } : {}),
+  } } };
+}
+
 export type ReportEvidence = { id: string; text: string };
 
 /** True only when kidney disease is an explicitly matched comorbidity row. */
@@ -450,6 +465,7 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
   }
   if (packet.carePlan.products.status === "selected") {
     for (const row of packet.carePlan.products.plans) {
+      const duration = options.forModel ? modelProductDuration(row.duration) : row.duration;
       const details = row.items?.map(item => `${item.productName}: ${[
         item.quantityPerDay === undefined ? undefined : `${item.quantityPerDay}${item.unit ? ` ${item.unit}` : ""} per day`,
         item.timesPerDay ? item.timesPerDay === 1 ? "taken once per day" : `taken ${item.timesPerDay} times per day` : undefined,
@@ -457,8 +473,8 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
         item.mealTiming ? `meal timing: ${item.mealTiming}` : undefined,
       ].filter(Boolean).join("; ")}`).join(". ");
       evidence.push({ id: `rule:product:${row.id}`, text: details
-        ? `Selected product plan: ${row.products}. Dosage and preparation: ${details}. Duration: ${row.duration}.`
-        : `Selected product plan: ${row.products}. Dose: ${row.dose}. Duration: ${row.duration}.` });
+        ? `Selected product plan: ${row.products}. Dosage and preparation: ${details}. Duration: ${duration}.`
+        : `Selected product plan: ${row.products}. Dose: ${row.dose}. Duration: ${duration}.` });
     }
   }
   return evidence;
