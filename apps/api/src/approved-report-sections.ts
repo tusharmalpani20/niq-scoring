@@ -8,6 +8,7 @@ import { evaluateCachexia } from "@niq-scoring/scoring-engine/cachexia";
 import { evaluateWeightProjection } from "@niq-scoring/scoring-engine/weight-projection";
 import { buildCycleActions } from "./approved-report-cycle-actions";
 import { buildApprovedMonitoring } from "./approved-report-monitoring";
+import { publishedSupplementReferences } from "./approved-report-supplement-references";
 import type { ReportContentRequest } from "./report-content";
 
 type Facts = ReportContentRequest["facts"];
@@ -17,6 +18,7 @@ type Reference = { id: string; text: string; url?: string };
 type WorkbookRow = NonNullable<NonNullable<FinalAssessmentDefinition["reportGuidance"]>["toxicityWorkbook"]>["rules"][number];
 
 const chemotherapy = "current_cancer_treatment_chemotherapy";
+const immunotherapy = "current_cancer_treatment_immunotherapy";
 const kidneyDisease = "co_morbidities_kidney_disease";
 const cardiacDisease = "co_morbidities_cardiac_disease";
 const cardiacFluidGuidance = "Sodium and fluid advice is individualised and set with the oncologist or cardiologist.";
@@ -145,7 +147,7 @@ function matchedCycle(definition: FinalAssessmentDefinition, facts: Facts, drugC
     const title = section.title.replace(/^\d+\.\s*/u, "");
     const ids = cycleGroup.find(([pattern]) => pattern.test(title))?.[1];
     const cls = definition.drugClassConfig?.classes.find(item => ids?.some(id => id === item.id) && facts.drugClassIds.includes(item.id));
-    if (!cls) return [];
+    if (!cls || (cls.id === "immune_checkpoint_inhibitors" && !facts.treatmentTypeIds.includes(immunotherapy))) return [];
     const panels = section.panels.flatMap(({ heading, guidance }) => {
       const safe = namedCancerDrug.test(guidance) ? classOnlyCycleText(guidance, heading) : guidance;
       return safe ? [{ heading, guidance: safe }] : [];
@@ -251,6 +253,18 @@ function productPhaseMap(definition: FinalAssessmentDefinition, selection: Match
   };
 }
 
+function glimCriterionResults(answers: Facts["assessmentAnswers"]) {
+  const stage = answers?.stage;
+  const appetite = answers?.appetite_status;
+  return {
+    inflammation: stage === "stage_metastatic" ? "met"
+      : stage === "stage_localized" || stage === "stage_locally_advanced" ? "likely" : "not_recorded",
+    muscleMass: answers?.dietary_symptoms?.includes("dietary_symptoms_muscle_loss") ? "met" : "not_recorded",
+    foodIntake: appetite === "appetite_status_reduced" || appetite === "appetite_status_no_appetite" ? "met"
+      : appetite === "appetite_status_normal" ? "normal" : "not_recorded",
+  } as const;
+}
+
 export function buildApprovedReportSections(definition: FinalAssessmentDefinition, facts: Facts, riskCategoryId: string,
   status: NutritionalStatus | null, products?: MatchedCarePlan["products"]) {
   const currentWeightKg = facts.assessmentAnswers?.current_weight_kg ?? positiveObservation(facts, "current_weight_kg");
@@ -278,9 +292,12 @@ export function buildApprovedReportSections(definition: FinalAssessmentDefinitio
   ];
   const targets = nutritionTargets(definition, facts, riskCategoryId, currentWeightKg, bmi, heightCm);
   const phases = productPhaseMap(definition, products);
-  const otherSupplements = hasRecordedCancerType(facts.cancerTypeId) ? definition.carePlanGuidance?.otherSupplements : undefined;
+  const savedSupplements = definition.carePlanGuidance?.otherSupplements;
+  const otherSupplements = savedSupplements && hasRecordedCancerType(facts.cancerTypeId) ? publishedSupplementReferences(savedSupplements) : undefined;
+  const dietaryIntake = definition.supportingInputs?.find(input => input.id === "dietary_intake")?.options
+    .find(option => option.id === facts.assessmentAnswers?.dietary_intake)?.label;
   const monitoring = buildApprovedMonitoring({
-    rows: drugClassRows, cycle, supplementEntries: otherSupplements?.entries,
+    rows: drugClassRows, cycle, supplementEntries: otherSupplements?.entries, currentWeightKg, dietaryIntake,
     productsSelected: products?.status === "selected" && products.plans.some(plan => productPlanItems(plan).length > 0),
     swallowingDifficulty: Boolean(facts.assessmentAnswers?.gastrointestinal_symptoms?.includes("gastrointestinal_symptoms_dysphagia")),
   });
@@ -288,8 +305,12 @@ export function buildApprovedReportSections(definition: FinalAssessmentDefinitio
     version: 1 as const, drugClassRows, references,
     ...(targets ? { nutritionTargets: targets } : {}),
     ...(glimBand && bmi !== undefined && facts.ageYears !== undefined ? { glimBmi: { band: glimBand, bmi, ageYears: facts.ageYears } } : {}),
-    ...(cachexiaBand && currentWeightKg && sixMonthWeightKg ? { cachexia: { band: cachexiaBand,
-      lossPercent: rounded(Math.max(0, (sixMonthWeightKg - currentWeightKg) / sixMonthWeightKg * 100), 1) } } : {}),
+    ...(rules?.glimCriterionResults && sixMonthWeightKg ? { glimCriteria: glimCriterionResults(facts.assessmentAnswers) } : {}),
+    ...(cachexiaBand && rules?.cachexia && currentWeightKg && sixMonthWeightKg ? { cachexia: {
+      band: cachexiaBand,
+      lossPercent: rounded(Math.max(0, (sixMonthWeightKg - currentWeightKg) / sixMonthWeightKg * 100), 1),
+      cutoffs: { from: rules.cachexia.cachexiaFromPercent, through: rules.cachexia.cachexiaThroughPercent },
+    } } : {}),
     ...(rules?.weightProjection && currentWeightKg && projectionPercent !== null ? { weightProjection: {
       horizonDays: rules.weightProjection.horizonDays ?? 14 as const, lossPercent: projectionPercent,
       baselineWeightKg: currentWeightKg, projectedWeightKg: rounded(currentWeightKg * (1 - projectionPercent / 100), 1),

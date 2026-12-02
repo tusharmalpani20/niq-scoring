@@ -206,6 +206,16 @@ export function CarePlanGuidanceEditor({ definition, disabled, onChange }: Props
     : section === "calculations" ? <div className="space-y-6">
       <GlimBmiRuleEditor value={guidance.nutritionCalculations?.glimBmi} disabled={disabled}
         onChange={glimBmi => update({ ...guidance, nutritionCalculations: { ...guidance.nutritionCalculations, glimBmi } })} />
+      <fieldset disabled={disabled} className="space-y-2 rounded-lg border p-4">
+        <label className="flex items-center gap-2 font-medium">
+          <input type="checkbox" checked={guidance.nutritionCalculations?.glimCriterionResults ?? false}
+            onChange={event => update({ ...guidance, nutritionCalculations: {
+              ...guidance.nutritionCalculations, glimCriterionResults: event.target.checked,
+            } })} />
+          Show GLIM criterion results
+        </label>
+        <p className="text-sm text-muted-foreground">Use recorded stage, muscle loss and appetite to display the three individual results from the December report rules workbook, 3_Rules!C12.</p>
+      </fieldset>
       <CachexiaRuleEditor value={guidance.nutritionCalculations?.cachexia} disabled={disabled}
         onChange={cachexia => update({ ...guidance, nutritionCalculations: { ...guidance.nutritionCalculations, cachexia } })} />
       <WeightProjectionRuleEditor value={guidance.nutritionCalculations?.weightProjection} disabled={disabled}

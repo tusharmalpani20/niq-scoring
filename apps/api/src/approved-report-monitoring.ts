@@ -27,10 +27,12 @@ export function buildApprovedMonitoring(input: {
   rows: readonly RuleRow[];
   cycle: CycleGuide | undefined;
   supplementEntries: readonly { nutrient: string; action?: string | undefined }[] | undefined;
+  currentWeightKg: number | undefined;
+  dietaryIntake: string | undefined;
   productsSelected: boolean;
   swallowingDifficulty: boolean;
 }) {
-  const { rows, cycle, supplementEntries, productsSelected, swallowingDifficulty } = input;
+  const { rows, cycle, supplementEntries, currentWeightKg, dietaryIntake, productsSelected, swallowingDifficulty } = input;
   const find = (pattern: RegExp) => approvedLine(rows, "intervention", pattern);
   const reducedIntake = rows.filter(row => row.classId === null && /^reduced intake · weight loss$/iu.test(row.effect));
   const stagedCare = approvedLine(reducedIntake, "intervention",
@@ -62,12 +64,17 @@ export function buildApprovedMonitoring(input: {
   const baselineMg = platinum?.panels.some(panel => /^pre-cycle\b/iu.test(panel.heading) && /\bbaseline Mg\b/iu.test(panel.guidance));
   const cycleMinerals = mineralTrigger && supplementEntries?.some(entry =>
     /^magnesium · potassium$/iu.test(entry.nutrient) && /^Replace per each-cycle labs\.?$/iu.test(entry.action ?? ""));
+  const mineralFollowUp = [
+    baselineMg && "Pre-cycle magnesium (platinum guidance).",
+    cycleMinerals && "Use each-cycle lab results to guide magnesium and potassium replacement.",
+  ].filter(Boolean).join(" ");
   const routineReview = eachCycle ? "Dietitian review during each treatment cycle." : undefined;
   const weightFollowUp = [routineReview, morningWeight && `Fluid-retention guidance: ${morningWeight.text}`].filter(Boolean).join(" ");
 
   const measurements: Measurement[] = [];
   if (eachCycle || morningWeight || weightTrigger) measurements.push({
     id: "weight", parameter: "Body weight",
+    ...(currentWeightKg ? { baseline: `${currentWeightKg} kg` } : {}),
     ...(weightFollowUp ? { followUp: weightFollowUp } : {}),
     ...(weightTrigger ? { trigger: weightTrigger.text } : {}),
     referenceIds: sources(eachCycle, morningWeight, weightTrigger),
@@ -75,13 +82,13 @@ export function buildApprovedMonitoring(input: {
   if (muscleMass) measurements.push({ id: "muscle_mass", parameter: "Muscle mass",
     followUp: muscleMass.text, referenceIds: muscleMass.referenceIds });
   if (eachCycle || intakeTrigger) measurements.push({ id: "intake", parameter: "Dietary intake",
+    ...(dietaryIntake ? { baseline: dietaryIntake } : {}),
     ...(routineReview ? { followUp: routineReview } : {}), ...(intakeTrigger ? { trigger: intakeTrigger.text } : {}),
     referenceIds: sources(eachCycle, intakeTrigger) });
   if (creatinine) measurements.push({ id: "renal", parameter: "Renal function", trigger: creatinine.text, referenceIds: creatinine.referenceIds });
   if (baselineMg || mineralTrigger) measurements.push({
     id: "electrolytes", parameter: mineralTrigger ? "Magnesium, potassium and calcium" : "Magnesium",
-    ...(baselineMg ? { baseline: "Pre-cycle magnesium (platinum guidance)." } : {}),
-    ...(cycleMinerals ? { followUp: "Use each-cycle lab results to guide magnesium and potassium replacement." } : {}),
+    ...(mineralFollowUp ? { followUp: mineralFollowUp } : {}),
     ...(mineralTrigger ? { trigger: mineralTrigger.text } : {}),
     referenceIds: [...(mineralTrigger?.referenceIds ?? []), ...(baselineMg ? cycle?.referenceIds ?? [] : [])],
   });

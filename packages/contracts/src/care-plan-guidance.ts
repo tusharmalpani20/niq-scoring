@@ -55,6 +55,7 @@ export const carePlanGuidanceSchema = z.object({
   cycleGuidance: cycleGuidanceSchema.optional(),
   nutritionCalculations: z.object({
     glimBmi: glimBmiRuleSchema.optional(), cachexia: cachexiaRuleSchema.optional(), weightProjection: weightProjectionRuleSchema.optional(),
+    glimCriterionResults: z.boolean().optional(),
   }).strict().optional(),
   otherSupplements: otherSupplementsSchema.optional(),
   products: productGuidanceSchema,

@@ -14,8 +14,10 @@ import { foodExclusions } from "./report-food-catalog";
 const id = z.string().regex(/^[a-z][a-z0-9_]{0,79}$/);
 const ids = z.array(id).max(500);
 const assessmentAnswersSchema = z.object({
+  stage: id.optional(),
   gastrointestinal_symptoms: ids.max(200).optional(),
   dietary_symptoms: ids.max(200).optional(),
+  dietary_intake: id.optional(),
   appetite_status: id.optional(),
   functional_capacity: id.optional(),
   previous_weight_kg: z.number().finite().positive().max(1000).optional(),
@@ -168,7 +170,7 @@ export const reviewerJsonSchema = {
 };
 
 export function validateReportFacts(definition: FinalAssessmentDefinition, facts: ReportContentRequest["facts"]): boolean {
-  const optionSet = (fieldId: string) => new Set(definition.sections.flatMap(section => section.fields)
+  const optionSet = (fieldId: string) => new Set([...definition.sections.flatMap(section => section.fields), ...(definition.supportingInputs ?? [])]
     .filter(field => field.id === fieldId && "options" in field)
     .flatMap(field => "options" in field ? field.options.map(option => option.id) : []));
   const answers = facts.assessmentAnswers;

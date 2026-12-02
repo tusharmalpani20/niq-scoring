@@ -145,6 +145,39 @@ test("the approved calculations use recorded inputs and leave missing, ineligibl
   expect(incomplete).not.toHaveProperty("cycle");
 });
 
+test("the December GLIM results follow saved assessment options when six-month weight is recorded", () => {
+  const { definition, facts } = fixture();
+  const calculate = (answers: typeof facts.assessmentAnswers, weightSixMonthsKg?: number) => {
+    const request = reportContentRequestSchema.parse({
+      assessmentReference: "synthetic", resultReference: "test-result", idempotencyKey: "test-request",
+      facts: { ...facts, assessmentAnswers: answers, weightSixMonthsKg },
+    });
+    expect(validateReportFacts(definition, request.facts)).toBe(true);
+    return matchedReportPacket(definition, request.facts, "moderate", date, [], "approved_niq").approvedSections;
+  };
+  expect(calculate({ stage: "stage_metastatic" })).not.toHaveProperty("glimCriteria");
+  definition.carePlanGuidance!.nutritionCalculations!.glimCriterionResults = true;
+  const complete = calculate({
+    stage: "stage_metastatic", dietary_symptoms: ["dietary_symptoms_muscle_loss"],
+    appetite_status: "appetite_status_no_appetite", current_weight_kg: 56,
+  }, 62);
+  expect(complete).toMatchObject({
+    glimCriteria: { inflammation: "met", muscleMass: "met", foodIntake: "met" },
+    glimBmi: { band: "moderate_low_bmi" },
+    cachexia: { band: "cachexia", cutoffs: { from: 5, through: 10 } },
+  });
+  const local = calculate({ stage: "stage_locally_advanced", appetite_status: "appetite_status_normal" }, 62);
+  expect(local?.glimCriteria).toEqual({ inflammation: "likely", muscleMass: "not_recorded", foodIntake: "normal" });
+  const incomplete = calculate({ stage: "stage_locally_advanced", appetite_status: "appetite_status_normal" });
+  expect(incomplete).not.toHaveProperty("glimCriteria");
+  expect(incomplete).not.toHaveProperty("glimBmi");
+  expect(incomplete).not.toHaveProperty("cachexia");
+  expect(calculate({ stage: "stage_localized", appetite_status: "appetite_status_reduced" }, 62)?.glimCriteria)
+    .toEqual({ inflammation: "likely", muscleMass: "not_recorded", foodIntake: "met" });
+  expect(calculate(undefined, 62)?.glimCriteria)
+    .toEqual({ inflammation: "not_recorded", muscleMass: "not_recorded", foodIntake: "not_recorded" });
+});
+
 test("cardiac fluid guidance withholds the default range and retains the kidney-specific rules when both apply", () => {
   const { definition, facts } = fixture();
   const cardiac = "co_morbidities_cardiac_disease";
@@ -208,12 +241,51 @@ test("cycle actions use the recorded guide and the matching workbook class, pres
   }
 });
 
+test("across-cycle panels retain selected class effects and require checkpoint treatment", () => {
+  const { definition, facts } = fixture();
+  const guide = definition.carePlanGuidance!.cycleGuidance!.guides[0]!;
+  const heading = "Late / cumulative across cycles";
+  const checkpointClass = "immune_checkpoint_inhibitors";
+  const immuneGuidance = "Toxicities: Immune-related colitis, thyroid dysfunction, hepatitis, diabetes, pneumonitis, myocarditis";
+  guide.sections[0]!.panels.push({ heading, guidance: "Toxicities: Peripheral neuropathy, fluid retention (docetaxel), nail changes" });
+  guide.sections.push(
+    { id: "platinum", title: "Platinum agents", panels: [{ heading,
+      guidance: "Toxicities: Neuropathy, magnesium and potassium loss, anaemia, renal effects" }] },
+    { id: "checkpoint", title: "Checkpoint inhibitors", panels: [{ heading, guidance: immuneGuidance }] },
+  );
+  const selected = { ...facts, drugClassIds: ["taxanes", "platinum_agents", checkpointClass] };
+  const getCycle = (input = selected) => matchedReportPacket(definition, input, "moderate", date, [], "approved_niq").approvedSections?.cycle;
+  const chemoOnly = getCycle();
+  expect(chemoOnly?.sections.flatMap(section => section.panels).filter(panel => panel.heading === heading))
+    .toEqual([
+      { heading, guidance: "Toxicities: Peripheral neuropathy, nail changes" },
+      { heading, guidance: "Toxicities: Neuropathy, magnesium and potassium loss, anaemia, renal effects" },
+    ]);
+  const combined = getCycle({ ...selected, treatmentTypeIds: [chemotherapy, "current_cancer_treatment_immunotherapy"] });
+  expect(combined?.sections.find(section => section.id === "checkpoint")?.panels).toEqual([{ heading, guidance: immuneGuidance }]);
+  const noCheckpoint = getCycle({ ...selected, drugClassIds: ["taxanes"], treatmentTypeIds: [chemotherapy, "current_cancer_treatment_immunotherapy"] });
+  expect(noCheckpoint?.sections.some(section => section.id === "checkpoint")).toBe(false);
+});
+
 test("cycle guidance retains a class-wide hydration check and preserves a named drug qualifier on its lab list", () => {
   const { definition, facts } = fixture();
   const cycle = definition.carePlanGuidance!.cycleGuidance!.guides[0]!;
   cycle.sections[0]!.panels[0]!.guidance = "Toxicities: Hydration status; baseline Mg, K and creatinine (cisplatin)";
   const section = matchedReportPacket(definition, facts, "moderate", date, [], "approved_niq").approvedSections?.cycle;
   expect(section?.sections[0]?.panels[0]?.guidance).toBe("Toxicities: Hydration status");
+});
+
+test("Monitor puts matched pre-cycle magnesium guidance in Follow-up", () => {
+  const { definition, facts } = fixture();
+  definition.carePlanGuidance!.cycleGuidance!.guides[0]!.sections.push({
+    id: "platinum", title: "Platinum agents",
+    panels: [{ heading: "Pre-cycle", guidance: "Toxicities: Hydration status, baseline Mg" }],
+  });
+  const report = matchedReportPacket(definition, { ...facts, drugClassIds: ["platinum_agents"] },
+    "moderate", date, [], "approved_niq").approvedSections;
+  const magnesium = report?.monitoring?.measurements.find(row => row.id === "electrolytes");
+  expect(magnesium).toEqual({ id: "electrolytes", parameter: "Magnesium",
+    followUp: "Pre-cycle magnesium (platinum guidance).", referenceIds: ["cycle:1"] });
 });
 
 test("Monitor shows the matched nutrition steps and timing without importing unapproved sample thresholds", () => {
@@ -238,6 +310,8 @@ test("Monitor shows the matched nutrition steps and timing without importing una
       variants: variants("• Use the plan set by the oncologist.", "• Serum creatinine rise of 0.3 mg/dL or more within 48 hours, reduced urine output or new oedema.") },
   );
   workbook.rules[0]!.variants = variants("• Monitor dietary intake and body weight, with dietitian review during each treatment cycle.", "");
+  facts.assessmentAnswers!.dietary_intake = "dietary_intake_reduced";
+  expect(validateReportFacts(definition, facts)).toBe(true);
   const monitor = matchedReportPacket(definition, facts, "moderate", date, [], "approved_niq").approvedSections?.monitoring;
   expect(monitor?.steps.map(step => step.key)).toEqual(["counselling", "oral", "enteral"]);
   expect(monitor?.steps[1]).toMatchObject({
@@ -246,13 +320,16 @@ test("Monitor shows the matched nutrition steps and timing without importing una
   });
   expect(monitor?.steps[2]).toMatchObject({ trigger: "If oral intake remains inadequate." });
   expect(monitor?.measurements).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: "weight", followUp: expect.stringContaining("Daily morning weight") }),
-    expect.objectContaining({ id: "intake", followUp: expect.stringContaining("each treatment cycle"), trigger: monitor?.steps[1]?.trigger }),
+    expect.objectContaining({ id: "weight", baseline: "56 kg", followUp: expect.stringContaining("Daily morning weight") }),
+    expect.objectContaining({ id: "intake", baseline: "Reduced Intake / less than usual", followUp: expect.stringContaining("each treatment cycle"), trigger: monitor?.steps[1]?.trigger }),
     expect.objectContaining({ id: "muscle_mass" }),
     expect.objectContaining({ id: "glucose", trigger: expect.stringContaining("target set by the oncologist") }),
   ]));
   expect(JSON.stringify(monitor)).not.toMatch(/creatinine|parenteral|below 60%|before cycle 2|250 mg/i);
   expect(monitor?.checklist).toContainEqual({ id: "fluid_sodium", label: "Confirm sodium and fluid advice with the oncologist or cardiologist." });
+  const missing = matchedReportPacket(definition, { ...facts, assessmentAnswers: {} }, "moderate", date, [], "approved_niq").approvedSections;
+  expect(missing?.monitoring?.measurements?.find(row => row.id === "weight")?.baseline).toBeUndefined();
+  expect(missing?.monitoring?.measurements?.find(row => row.id === "intake")?.baseline).toBeUndefined();
   const other = matchedReportPacket(definition, { ...facts, drugClassIds: ["other"], treatmentTypeIds: [] },
     "moderate", date, [], "approved_niq").approvedSections;
   expect(other?.monitoring?.steps ?? []).toEqual([]);
@@ -296,6 +373,22 @@ test("the approved report passes through saved supplement wording and blank calc
   expect(matchedReportPacket(definition, { ...facts, cancerTypeId: "cancer_1" }, "moderate", date, [], "approved_niq")
     .approvedSections?.otherSupplements).toEqual(saved);
   expect(matchedReportPacket(definition, facts, "moderate", date).approvedSections).toBeUndefined();
+});
+
+test("the approved packet resolves the pinned Calcium reference without publishing the internal workbook", () => {
+  const { definition, facts } = fixture();
+  const calcium = { id: "calcium", nutrient: "Calcium", reason: "Saved calcium guidance.", referenceIds: ["calcium-ref"] };
+  const internalSource = "NIQ_Report_Format_Cosmetic_Changes_Rule_Set.xlsx, consilidated sheet!D11, cites Reference 16.";
+  const saved = { entries: [calcium], references: [{ id: "calcium-ref", number: "16", text: internalSource }] };
+  definition.carePlanGuidance!.otherSupplements = saved;
+  const supplements = matchedReportPacket(definition, { ...facts, cancerTypeId: "cancer_1" }, "moderate", date, [], "approved_niq")
+    .approvedSections?.otherSupplements;
+  expect(supplements).toEqual({
+    entries: [calcium],
+    references: [{ id: "calcium-ref", number: "16",
+      text: "Longvah T, et al. Indian Food Composition Tables 2017. National Institute of Nutrition, Hyderabad." }],
+  });
+  expect(saved.references[0]?.text).toBe(internalSource);
 });
 
 test("the approved report has nutrition guidance and no supplement suggestions when cancer type is unknown", () => {
