@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createFinalAssessmentTemplate } from "@niq-scoring/contracts/final-assessment-template";
 import { matchedReportPacket, reportContentRequestSchema, reportEvidence } from "./report-content";
+import { countInterpretationWords, MAX_NUTRITION_INTERPRETATION_WORDS } from "./report-language-policy";
 import { requiredCoverageSources } from "./report-coverage";
 
 test("interpretation receives the recorded activity and appetite labels alongside risk and weight evidence", () => {
@@ -34,8 +35,10 @@ test("fallback interpretation is a paragraph and every possible-effect card carr
   };
   const facts = reportContentRequestSchema.parse({ assessmentReference: "a", resultReference: "r", idempotencyKey: "complete-care", facts: {
     reviewedScore: 23, treatmentTypeIds: ["current_cancer_treatment_chemotherapy"], drugClassIds: ["antimetabolites"], confirmedToxicityIds: [], assessmentDate: "2026-10-15",
+    treatmentStatusId: "treatment_status_newly_diagnosed", plannedTreatmentStartDate: "2026-10-20",
     observations: [{ id: "bmi", label: "BMI", value: "24.4", unit: "kg/m²" }],
     assessmentAnswers: { dietary_symptoms: ["dietary_symptoms_mouth_sores"], previous_weight_kg: 62, current_weight_kg: 64,
+      gastrointestinal_symptoms: [optionId("gastrointestinal_symptoms", /nausea/i), optionId("gastrointestinal_symptoms", /dysphagia/i)],
       appetite_status: optionId("appetite_status", /^Normal$/i), functional_capacity: optionId("functional_capacity", /Reduced Activity/i) },
   } }).facts;
   const packet = matchedReportPacket(definition, facts, "moderate", facts.assessmentDate);
@@ -43,13 +46,16 @@ test("fallback interpretation is a paragraph and every possible-effect card carr
   const result = buildDeterministicReportFallback({ facts, classification: { id: "moderate", label: "Moderate Risk" }, guidance: packet, evidence });
   expect(result.narrative.keyFindings.text).not.toContain("\n");
   const paragraph = result.narrative.keyFindings.text.replace(/\*\*/g, "");
-  expect(paragraph).toStartWith("Your NIQ score of 23 indicates moderate risk.");
-  expect(paragraph).toContain("Your weight has changed from 62 kg one month ago to 64 kg, a 3.2% gain.");
-  expect(paragraph).toContain("Your BMI is 24.4 kg/m².");
-  expect(paragraph).toContain("You report a normal appetite.");
-  expect(paragraph).toContain("Your functional activity is reduced.");
-  expect(paragraph).not.toContain("Assessment records");
-  expect(paragraph).not.toContain("kg/m² Mouth");
+  expect(paragraph).toStartWith("The NIQ assessment indicates moderate risk");
+  expect(paragraph.split(".")[0]).toContain("moderately nourished");
+  expect(paragraph).toContain("newly diagnosed");
+  expect(paragraph).toContain("Chemotherapy (Cytotoxic) planned.");
+  expect(paragraph).not.toMatch(/adequate food intake|treatment is underway/i);
+  expect(result.narrative.keyFindings.evidenceIds).toContain("fact:nutritional_status");
+  expect(result.narrative.keyFindings.evidenceIds).toContain("fact:treatment_status");
+  expect(countInterpretationWords(paragraph)).toBeLessThanOrEqual(MAX_NUTRITION_INTERPRETATION_WORDS);
+  expect(paragraph).not.toMatch(/kg|BMI|Assessment records/);
+  expect(paragraph).toContain("The patient reports a normal appetite and reduced activity, along with nausea, difficulty swallowing and mouth sores.");
   expect(result.guidance.possibleToxicities.length).toBeGreaterThan(0);
   const mouth = result.guidance.possibleToxicities.find(row => /mouth|mucositis/i.test(row.expectedToxicity));
   expect(mouth?.summary).toMatch(/soft|moist/i);
@@ -63,6 +69,33 @@ test("fallback interpretation is a paragraph and every possible-effect card carr
   expect(readableSummaries).toContain("Take your prescribed anti-nausea medicines on schedule.");
   expect(readableSummaries).toContain("If vomiting occurs, take small sips of oral rehydration solution.");
   expect(readableSummaries).toContain("unable to keep fluids down for 24");
+});
+
+test("interpretation uses matched rationale only for symptoms recorded in the assessment", async () => {
+  const { buildDeterministicReportFallback } = await import("./report-fallback");
+  const definition = createFinalAssessmentTemplate("Intake interpretation");
+  const classification = { id: "moderate", label: "Moderate Risk" };
+  const facts = reportContentRequestSchema.parse({ assessmentReference: "a", resultReference: "r", idempotencyKey: "intake-interpretation", facts: {
+    reviewedScore: 23, treatmentTypeIds: [], drugClassIds: [], confirmedToxicityIds: [], assessmentDate: "2026-10-15",
+    assessmentAnswers: { gastrointestinal_symptoms: ["gastrointestinal_symptoms_nausea"] },
+  } }).facts;
+  const packet = matchedReportPacket(definition, facts, classification.id, facts.assessmentDate, [], "approved_niq");
+  packet.approvedSections!.drugClassRows = [
+    { id: "nausea", classId: null, classLabel: "Chemotherapy", treatmentTypeId: "current_cancer_treatment_chemotherapy",
+      effect: "Nausea · vomiting", rationale: "Nausea and vomiting can reduce food intake.", intervention: "Small frequent meals.",
+      actionOwner: "", escalation: "", referenceIds: [], riskDots: null },
+    { id: "mouth", classId: null, classLabel: "Chemotherapy", treatmentTypeId: "current_cancer_treatment_chemotherapy",
+      effect: "Mucositis", rationale: "Painful eating caps oral intake.", intervention: "Soft foods.",
+      actionOwner: "", escalation: "", referenceIds: [], riskDots: null },
+  ];
+  const evidence = reportEvidence(definition, facts, classification, packet);
+  expect(evidence.filter(row => row.id.startsWith("interpretation:impact:"))).toEqual([{
+    id: "interpretation:impact:nausea", text: "Reported symptom match: Nausea. Approved rationale for Nausea · vomiting: Nausea and vomiting can reduce food intake.",
+  }]);
+  const interpretation = buildDeterministicReportFallback({ facts, classification, guidance: packet, evidence }).narrative.keyFindings;
+  expect(interpretation.text.replaceAll("**", "")).toContain("If nausea persists, it may reduce food intake.");
+  expect(interpretation.text).not.toMatch(/vomit|mucositis/i);
+  expect(interpretation.evidenceIds).toContain("interpretation:impact:nausea");
 });
 
 test("report packet applies only the approved legacy Invigour preparation correction", () => {
@@ -143,7 +176,7 @@ test("interpretation uses chart-aligned recorded history before the reported pre
   expect(evidence.some(row => row.id === "fact:weight_loss_percent")).toBe(false);
   const result = buildDeterministicReportFallback({ facts, classification: { id: "moderate", label: "Moderate Risk" }, guidance, evidence });
   const paragraph = result.narrative.keyFindings.text.replace(/\*\*/g, "");
-  expect(paragraph).toContain("from 63 kg on 2026-10-13 to 64 kg on 2026-10-15, a 1.6% gain");
+  expect(paragraph).toContain("from 63 to 64 kg, a 1.6% gain");
   expect(paragraph).not.toContain("62 kg");
   expect(paragraph).not.toMatch(/improved|one month ago/);
   expect(result.narrative.overallSummary.text).not.toContain("\n");

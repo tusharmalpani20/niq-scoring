@@ -308,7 +308,28 @@ export function hasMatchedKidneyCondition(evidence: ReportEvidence[]): boolean {
     return /\b(?:kidney|renal|CKD|ESRD)\b/i.test(`${item.id.replace(/[_-]/gu, " ")} ${label}`);
   });
 }
-export function reportEvidence(definition: FinalAssessmentDefinition, facts: ReportContentRequest["facts"], classification: { id: string; label: string }, packet: ReturnType<typeof matchedReportPacket>): ReportEvidence[] {
+export function reportSymptomTerms(text: string): string[] {
+  const patterns = [
+    ["mucositis", /\b(?:mouth (?:sores?|ulcers?)|mucositis|stomatitis)\b/i],
+    ["dry_mouth", /\b(?:dry mouth|xerostomia)\b/i],
+    ["diarrhoea", /\b(?:diarrh(?:ea|oea)|loose stools?)\b/i],
+    ["nausea", /\bnausea\b/i],
+    ["vomiting", /\bvomit(?:ing|s)?\b/i],
+    ["constipation", /\bconstipation\b/i],
+    ["dysphagia", /\b(?:dysphagia|problems? (?:while )?swallowing|difficulty swallowing)\b/i],
+    ["taste_changes", /\b(?:taste changes?|dysgeusia|taste funny|no taste)\b/i],
+    ["fatigue", /\bfatigue\b/i],
+    ["appetite", /\b(?:decreased appetite|loss of appetite|no appetite|anorexia)\b/i],
+    ["muscle_loss", /\bmuscle loss\b/i],
+    ["early_satiety", /\b(?:early satiety|feel full quickly)\b/i],
+    ["acidity_reflux", /\b(?:acidity|reflux|heartburn)\b/i],
+    ["bloating", /\bbloating\b/i],
+  ] as const;
+  return patterns.flatMap(([key, pattern]) => pattern.test(text) ? [key] : []);
+}
+
+
+export function reportEvidence(definition: FinalAssessmentDefinition, facts: ReportContentRequest["facts"], classification: { id: string; label: string }, packet: ReturnType<typeof matchedReportPacket>, options: { forModel?: boolean } = {}): ReportEvidence[] {
   const evidence: ReportEvidence[] = [{ id: "fact:niq_risk", text: `NIQ risk: ${classification.label}; reviewed score ${facts.reviewedScore}` }];
   const optionLabel = (fieldId: string, optionId: string) => {
     const field = definition.sections.flatMap(section => section.fields).find(item => item.id === fieldId);
@@ -332,7 +353,9 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
     if (label) evidence.push({ id: `fact:co_morbidity_${conditionId}`, text: `Recorded co-morbidity: ${label}.` });
   }
   if (facts.plannedTreatmentStartDate && facts.plannedTreatmentStartDate > facts.assessmentDate) {
-    evidence.push({ id: "fact:planned_treatment_start", text: `Treatment is planned to start on ${facts.plannedTreatmentStartDate}. This date is after the assessment date ${facts.assessmentDate}, so treatment is not confirmed as already underway.` });
+    evidence.push({ id: "fact:planned_treatment_start", text: options.forModel
+      ? "Treatment is planned to start after this assessment and is not confirmed as already underway."
+      : `Treatment is planned to start on ${facts.plannedTreatmentStartDate}. This date is after the assessment date ${facts.assessmentDate}, so treatment is not confirmed as already underway.` });
   }
   const nutritionalStatus = packet.carePlan.nutritionalStatus;
   if (nutritionalStatus) {
@@ -343,6 +366,7 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
     const diagnosis = cancerTypeLabels[facts.cancerTypeId as (typeof cancerTypeIds)[number]];
     evidence.push({ id: "fact:diagnosis", text: `Recorded cancer diagnosis: ${diagnosis}.` });
   }
+  const reportedSymptoms = new Set<string>();
   for (const fieldId of ["gastrointestinal_symptoms", "dietary_symptoms", "appetite_status", "functional_capacity"] as const) {
     const answer = facts.assessmentAnswers?.[fieldId];
     const selected = typeof answer === "string" ? [answer] : answer ?? [];
@@ -351,7 +375,18 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
     for (const optionId of selected) {
       const label = field.options.find(option => option.id === optionId)?.label;
       if (label) evidence.push({ id: `fact:assessment_${fieldId}_${optionId}`, text: `Assessment records ${field.label}: ${label}. This does not establish a treatment cause.` });
+      if (label && (fieldId === "gastrointestinal_symptoms" || fieldId === "dietary_symptoms")) reportedSymptoms.add(label);
     }
+  }
+  // Expose the rationale for reported effects separately from possible-effect advice.
+  for (const row of packet.approvedSections?.drugClassRows ?? []) {
+    if (!row.rationale.trim()) continue;
+    const effectTerms = new Set(reportSymptomTerms(row.effect));
+    const matched = [...reportedSymptoms].filter(label => reportSymptomTerms(label).some(term => effectTerms.has(term)));
+    if (matched.length) evidence.push({
+      id: `interpretation:impact:${row.id}`,
+      text: `Reported symptom match: ${matched.join(", ")}. Approved rationale for ${row.effect}: ${row.rationale}`,
+    });
   }
   for (const rowId of new Set(facts.confirmedToxicityIds)) {
     const row = definition.reportGuidance?.toxicity.find(item => item.id === rowId);
@@ -368,7 +403,9 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
     const direction = previousWeight > currentWeight ? "loss" : previousWeight < currentWeight ? "gain" : "no change";
     const percentage = Math.round(Math.abs(previousWeight - currentWeight) / previousWeight * 1000) / 10;
     const timing = comparison?.source === "assessment_history"
-      ? `The previous measurement was recorded on ${comparison.previousDate}; the current measurement was recorded on ${comparison.currentDate}. This recorded change alone does not establish nutritional improvement or deterioration.`
+      ? options.forModel
+        ? "The previous measurement is from an earlier assessment. This recorded change alone does not establish nutritional improvement or deterioration."
+        : `The previous measurement was recorded on ${comparison.previousDate}; the current measurement was recorded on ${comparison.currentDate}. This recorded change alone does not establish nutritional improvement or deterioration.`
       : "The previous weight was reported for 1 month ago.";
     evidence.push({ id: "fact:weight_direction", text: `Recorded weight ${direction}: ${previousWeight} kg previously and ${currentWeight} kg currently (${percentage}%). ${timing}` });
   }
@@ -381,7 +418,7 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
     // baseline. Do not let it contradict the chart-aligned comparison.
     if (comparison && row.id === "weight_loss_percent") continue;
     const [label, unit] = observationLabels[row.id];
-    evidence.push({ id: `fact:${row.id}`, text: `${label}: ${row.value}${unit ? ` ${unit}` : ""}${row.measuredAt ? ` on ${row.measuredAt}` : ""}${row.measurementSource === "historical" ? ". Historical measurement reused from an earlier assessment, not a new scan or a current measurement." : ""}` });
+    evidence.push({ id: `fact:${row.id}`, text: `${label}: ${row.value}${unit ? ` ${unit}` : ""}${row.measuredAt && !options.forModel ? ` on ${row.measuredAt}` : ""}${row.measurementSource === "historical" ? ". Historical measurement reused from an earlier assessment, not a new scan or a current measurement." : ""}` });
   }
   for (const row of packet.nutritionInterventions) evidence.push({ id: `rule:nutrition:${row.id}`,
     text: [row.label, row.coreStrategy, row.clinicalActions].filter(Boolean).join(". ") });
@@ -511,7 +548,7 @@ export function validateNarrative(value: unknown, evidence: ReportEvidence[]): {
     issues.push("nutritionAdvice:REGIMEN_BELONGS_IN_PRODUCT_PLAN");
   for (const field of narrativeFieldNames) {
     if (dietRecommendationIssues(data[field].text, evidence).length) issues.push(`${field}:DIET_INCOMPATIBLE_FOOD`);
-    if (/\[(?:rule|fact|possible|catalog):[^\]]+\]/iu.test(data[field].text)) issues.push(`${field}:INTERNAL_EVIDENCE_MARKER`);
+    if (/\[(?:rule|fact|possible|catalog|interpretation):[^\]]+\]/iu.test(data[field].text)) issues.push(`${field}:INTERNAL_EVIDENCE_MARKER`);
     const sentences = data[field].text.split(/(?<=[.!?])\s+|\n/u);
     const clinicianActor = /\b(?:care team|clinician|doctor|oncologist|medical supervision|medically supervised|prescribed)\b/i;
     // Normalization can split a clinician instruction at a semicolon. A clear

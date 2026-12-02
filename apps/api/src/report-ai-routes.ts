@@ -119,7 +119,7 @@ export function installReportAiRoutes(app: Hono, options: {
       if (evidence.length > 500 || JSON.stringify(evidence).length > 80_000) return c.json({ error: "REPORT_CONTEXT_TOO_LARGE" }, 422);
       const baselineVersion = definition.reportAi ? `rule-${rule.id}-r${rule.revision}-schema4-prompt102-manager5` : "baseline-v102-manager5";
       const approvedPromptFamily = `${baselineVersion}-approved-niq-`;
-      const promptVersion = approvedPresentation ? `${approvedPromptFamily}15` : baselineVersion;
+      const promptVersion = approvedPresentation ? `${approvedPromptFamily}18` : baselineVersion;
       const fingerprintFor = (version: string) => ruleChecksum({ endpoint: "report-content", assessmentReference: binding.assessmentReference, resultReference: input.resultReference,
         checksum: binding.checksum, promptVersion: version, facts: input.facts });
       const fingerprint = fingerprintFor(promptVersion);
@@ -190,10 +190,12 @@ export function installReportAiRoutes(app: Hono, options: {
           ...(jobLease.signal ? { signal: jobLease.signal } : {}), resumeCompletedCalls: approvedPresentation } : {}) });
       assertLease = assertActive;
       try {
+        // Keep calendar dates in local scoring and fallback, outside all model prompts.
+        const modelEvidence = reportEvidence(definition, input.facts, classification, guidance, { forModel: true });
         if (approvedPresentation) {
-          const baseline = buildDeterministicReportFallback({ facts: input.facts, classification, guidance, evidence });
-          const written = await writeApprovedReportNarrative({ invoke, evidence,
-            glossary: relevantReportGlossary(definition, evidence.map(row => row.text)),
+          const baseline = buildDeterministicReportFallback({ facts: input.facts, classification, guidance, evidence: modelEvidence });
+          const written = await writeApprovedReportNarrative({ invoke, evidence: modelEvidence,
+            glossary: relevantReportGlossary(definition, modelEvidence.map(row => row.text)),
             baseline: baseline.narrative, drugClassRows: baseline.guidance.approvedSections?.drugClassRows ?? [],
             foodCandidates, writerPrompt: aiConfig.writerPrompt, reviewerPrompt: aiConfig.reviewerPrompt });
           if (!written) return await fallbackResponse({ code: "EDITORIAL_REVIEW_EXHAUSTED" });
@@ -215,9 +217,9 @@ export function installReportAiRoutes(app: Hono, options: {
           return c.json(response);
         }
         const { status, narrative: approvedNarrative, issues, omittedNarrativeFields, interventionSummaries, sectionOrigins, targetResolutions } = await manageReportAgents({
-          aiConfig, evidence, guidance, classification: { id: classification.id, label: classification.label }, invoke,
+          aiConfig, evidence: modelEvidence, guidance, classification: { id: classification.id, label: classification.label }, invoke,
           sectionFallback: () => buildDeterministicReportFallback({ facts: input.facts,
-            classification: { id: classification.id, label: classification.label }, guidance, evidence }).narrative,
+            classification: { id: classification.id, label: classification.label }, guidance, evidence: modelEvidence }).narrative,
         });
         const response = { runId, status, assessmentReference: binding.assessmentReference, resultReference: input.resultReference,
           ruleVersionId: rule.id, checksum: binding.checksum, classification: { id: classification.id, label: classification.label },

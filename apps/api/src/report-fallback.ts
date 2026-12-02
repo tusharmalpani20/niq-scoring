@@ -1,7 +1,8 @@
 import { closingReportSummary } from "./report-closing-summary";
-import { hasMatchedKidneyCondition, narrativeSchema, type ReportContentRequest, type ReportEvidence, type ReportNarrative, type CompleteReportNarrative, matchedReportPacket } from "./report-content";
+import { hasMatchedKidneyCondition, narrativeSchema, reportSymptomTerms, type ReportContentRequest, type ReportEvidence, type ReportNarrative, type CompleteReportNarrative, matchedReportPacket } from "./report-content";
 import { productExceptionActionText } from "@niq-scoring/contracts/product-guidance";
 import { markFallbackHighlight, selectActionHighlight } from "./report-highlights";
+import { countInterpretationWords, MAX_NUTRITION_INTERPRETATION_WORDS } from "./report-language-policy";
 import { approvedWorkbookWarnings } from "./report-approved-warnings";
 
 type Packet = ReturnType<typeof matchedReportPacket>;
@@ -150,17 +151,26 @@ export function buildDeterministicReportFallback(input: {
   }
 
   function groupReportedSymptoms(rows: ReportEvidence[]): Array<{ id: string; text: string }> {
-    const mouth = rows.filter(row => /mouth sores?|mouth ulcers?|mucositis/i.test(row.text));
-    const rest = rows.filter(row => !mouth.includes(row) && !/appetite|functional capacity/i.test(row.text));
-    const result = rest.map(row => {
-      const match = row.text.match(/^Assessment records ([^:]+):\s*(.*?)(?:\. This does not establish a treatment cause\.)?$/i);
-      const text = match ? `You reported ${(match[2] ?? "").toLocaleLowerCase()}.`
-          : patientLanguage(row.text.replace(/^Assessment records /, "Reported ").replace(/ This does not establish a treatment cause\./g, ""));
-      return { ...row, text };
+    const recorded = rows.flatMap(row => {
+      if (row.id.endsWith("dietary_symptoms_no_problem")) return [];
+      const match = /^fact:assessment_(?:gastrointestinal_symptoms|dietary_symptoms)_/.test(row.id)
+        ? row.text.match(/^Assessment records [^:]+:\s*(.*?)\. This does not establish a treatment cause\.$/i)
+        : null;
+      if (!match?.[1]) return [];
+      const label = match[1].toLocaleLowerCase();
+      return [{ id: row.id, label: /mouth sores?|mouth ulcers?|mucositis/i.test(label) ? "mouth sores"
+        : label.replace(/difficulty swallowing \(dysphagia\)|\bdysphagia\b/gi, "difficulty swallowing")
+          .replace(/taste changes \(dysgeusia\)/gi, "taste changes") }];
     });
-    if (mouth.length) result.unshift({ id: mouth.map(row => row.id).join(" "),
-      text: "Mouth sores were reported in this assessment." });
-    return result;
+    const labels = [...new Set(recorded.map(row => row.label))];
+    const confirmed = rows.filter(row => row.id.startsWith("fact:clinician_toxicity_"))
+      .map(row => ({ ...row, text: row.text.replace(/^Clinician explicitly confirmed /, "Your clinician confirmed ")
+        .replace(/ This confirmation does not select or require a guidance row\.$/, "") }));
+    return [
+      ...(labels.length ? [{ id: recorded.map(row => row.id).join(" "),
+        text: `You reported ${new Intl.ListFormat("en-GB").format(labels)}.` }] : []),
+      ...confirmed,
+    ];
   }
 
   function consolidateRedFlags(rows: Array<{ id: string; text: string }>): Array<{ id: string; text: string }> {
@@ -217,33 +227,13 @@ export function buildDeterministicReportFallback(input: {
     return [...unique.values()];
   }
 
-  function symptomTerms(text: string): string[] {
-    const patterns = [
-      ["mucositis", /\b(?:mouth (?:sores?|ulcers?)|mucositis|stomatitis)\b/i],
-      ["dry_mouth", /\b(?:dry mouth|xerostomia)\b/i],
-      ["diarrhoea", /\b(?:diarrh(?:ea|oea)|loose stools?)\b/i],
-      ["nausea", /\bnausea\b/i],
-      ["vomiting", /\bvomit(?:ing|s)?\b/i],
-      ["constipation", /\bconstipation\b/i],
-      ["dysphagia", /\b(?:dysphagia|problems while swallowing|difficulty swallowing)\b/i],
-      ["taste_changes", /\b(?:taste changes?|dysgeusia|taste funny|no taste)\b/i],
-      ["fatigue", /\bfatigue\b/i],
-      ["appetite", /\b(?:decreased appetite|loss of appetite|no appetite|anorexia)\b/i],
-      ["muscle_loss", /\bmuscle loss\b/i],
-      ["early_satiety", /\b(?:early satiety|feel full quickly)\b/i],
-      ["acidity_reflux", /\b(?:acidity|reflux|heartburn)\b/i],
-      ["bloating", /\bbloating\b/i],
-    ] as const;
-    return patterns.flatMap(([key, pattern]) => pattern.test(text) ? [key] : []);
-  }
-
   function reportedFactsFor(row: Packet["possibleToxicities"][number]) {
-    const effectTerms = symptomTerms(row.expectedToxicity);
+    const effectTerms = reportSymptomTerms(row.expectedToxicity);
     return evidence.filter(item => {
       if (item.id === `fact:clinician_toxicity_${row.id}`) return true;
       if (!/^fact:assessment_(?:gastrointestinal|dietary)_symptoms_/i.test(item.id)) return false;
       const label = item.text.match(/^Assessment records [^:]+:\s*(.*?)\. This does not establish a treatment cause\.$/i)?.[1];
-      return Boolean(label && symptomTerms(label).some(term => effectTerms.includes(term)));
+      return Boolean(label && reportSymptomTerms(label).some(term => effectTerms.includes(term)));
     });
   }
   // A possible class-and-treatment effect is not a symptom reported by this
@@ -290,11 +280,11 @@ export function buildDeterministicReportFallback(input: {
     const reported = reportedFactsFor(row);
     if (!reported.length) return [];
     const id = `possible:toxicity:${row.id}`;
-    const reportedTerms = new Set(reported.flatMap(item => symptomTerms(item.text)));
-    const unreportedTerms = new Set(symptomTerms(row.expectedToxicity).filter(term => !reportedTerms.has(term)));
+    const reportedTerms = new Set(reported.flatMap(item => reportSymptomTerms(item.text)));
+    const unreportedTerms = new Set(reportSymptomTerms(row.expectedToxicity).filter(term => !reportedTerms.has(term)));
     const text = possibleSafety.advice.filter(item => {
       if (item.id !== id) return false;
-      const terms = symptomTerms(item.text);
+      const terms = reportSymptomTerms(item.text);
       return !terms.some(term => unreportedTerms.has(term)) || terms.some(term => reportedTerms.has(term));
     }).map(item => item.text).join(" ");
     return [{ id: [id, ...reported.map(item => item.id)].join(" "), text }];
@@ -311,8 +301,6 @@ export function buildDeterministicReportFallback(input: {
   const treatmentContent = partition(treatmentRows).advice;
   const conditionContent = partition(conditionRows).advice.filter(row => !/choose a diabetes-appropriate supplement/i.test(row.text));
   const effectContent = partition([...reportedEffectRows, ...reportedCandidateRows]).advice;
-  // Nutritional status is already shown by the report UI. Keep the status row
-  // in the evidence ledger without repeating it in the prose cards.
   const reportedSymptoms = groupReportedSymptoms(evidence.filter(row => row.id.startsWith("fact:assessment_") || row.id.startsWith("fact:clinician_toxicity_")));
   const nutritionTargets = nutritionContent.flatMap(row => row.text.split(/\n/u).map(text => text.trim()));
   const nutritionHasEnergyAndProtein = nutritionTargets.some(text => /^Daily energy target:/i.test(text))
@@ -344,13 +332,6 @@ export function buildDeterministicReportFallback(input: {
       && !/:\s*$/.test(item.text)));
   const action = actionLines[0];
   const monitoring = monitoringLines.filter(line => line.text !== action?.text);
-  const nutritionStrategy = guidance.nutritionInterventions[0]?.coreStrategy.trim()
-    ? [{ id: `rule:nutrition:${guidance.nutritionInterventions[0].id}`,
-      text: (() => {
-        const strategy = guidance.nutritionInterventions[0].coreStrategy.trim().replace(/[.!?]+$/, "").replace(/^./, letter => letter.toLocaleLowerCase());
-        return /^(?:maintain|prevent|optimise|optimize|support|improve|preserve|meet|avoid)\b/i.test(strategy)
-          ? `Your nutrition plan aims to ${strategy}.` : `Your nutrition plan prioritises ${strategy}.`;
-      })() }] : [];
   const summary = closingReportSummary({
     riskLabel: input.classification.label,
     evidence,
@@ -362,38 +343,73 @@ export function buildDeterministicReportFallback(input: {
   // Build complete sentences from pinned facts, rather than joining raw labels.
   // Qualify the effect on eating only when the matched guidance supports it.
   const sentence = (text: string) => /[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`;
-  const interpretationRows = [
-    { id: "fact:niq_risk", text: `Your NIQ score of ${facts.reviewedScore} indicates ${input.classification.label.toLocaleLowerCase()}.` },
-    ...evidence.filter(row => row.id === "fact:weight_direction").map(row => ({ ...row,
-      text: sentence(row.text.replace(/^Recorded weight (gain|loss): ([\d.]+) kg previously and ([\d.]+) kg currently \(([\d.]+)%\)\. The previous measurement was recorded on ([\d-]+); the current measurement was recorded on ([\d-]+)\..*$/,
-        "Your recorded weight changed from $2 kg on $5 to $3 kg on $6, a $4% $1.")
-        .replace(/^Recorded weight no change: ([\d.]+) kg previously and ([\d.]+) kg currently \([\d.]+%\)\. The previous measurement was recorded on ([\d-]+); the current measurement was recorded on ([\d-]+)\..*$/,
-          "Your recorded weight remained $2 kg between $3 and $4.")
-        .replace(/^Recorded weight (gain|loss): ([\d.]+) kg previously and ([\d.]+) kg currently \(([\d.]+)%\)\. The previous weight was reported for 1 month ago\.$/,
-        "Your weight has changed from $2 kg one month ago to $3 kg, a $4% $1.")
-        .replace(/^Recorded weight no change: ([\d.]+) kg previously and ([\d.]+) kg currently \([\d.]+%\)\. The previous weight was reported for 1 month ago\.$/,
-          "Your weight remains $2 kg compared with one month ago.")) })),
-    ...evidence.filter(row => row.id === "fact:bmi").map(row => ({ ...row,
-      text: sentence(row.text.replace(/^BMI:\s*/, "Your BMI is ")) })),
-    ...evidence.filter(row => /^fact:assessment_appetite_status_/.test(row.id)).map(row => {
-      const label = row.text.replace(/^Assessment records [^:]+:\s*/, "").replace(/\. This does not establish a treatment cause\.$/, "").replace(/\.$/, "");
-      return { ...row, text: /^normal$/i.test(label) ? "You report a normal appetite." : `Your reported appetite is ${label.toLocaleLowerCase()}.` };
-    }),
-    ...evidence.filter(row => /^fact:assessment_functional_capacity_/.test(row.id)).map(row => {
-      const label = row.text.replace(/^Assessment records [^:]+:\s*/, "").replace(/\. This does not establish a treatment cause\.$/, "").replace(/\.$/, "");
-      return { ...row, text: /^reduced activity$/i.test(label) ? "Your functional activity is reduced." : `Your recorded functional capacity is ${label.toLocaleLowerCase()}.` };
-    }),
-    ...reportedSymptoms,
-    ...nutritionStrategy,
-  ];
-  const mouthFact = evidence.find(row => row.id.startsWith("fact:assessment_") && /mouth sores?|mouth ulcers?|mucositis/i.test(row.text));
-  const mouthEatingRule = nutritionRows.find(row => /mouth sores?|mouth ulcers?|mucositis/i.test(row.text) && /intake|eat|nutrition/i.test(row.text));
-  if (mouthFact && mouthEatingRule) interpretationRows.push({ id: `${mouthFact.id} ${mouthEatingRule.id}`,
-    text: "Mouth sores may make eating more difficult, so maintaining your nutritional intake is a priority." });
+  const recordedLabel = (text: string) => text.replace(/^[^:]+:\s*/u, "").replace(/\.$/u, "");
+  const nutritionalStatus = evidence.find(row => row.id === "fact:nutritional_status");
+  const treatmentStatus = evidence.find(row => row.id === "fact:treatment_status");
+  const treatmentTypes = evidence.filter(row => row.id.startsWith("fact:treatment_type_"));
+  const interpretationRows = [{
+    id: nutritionalStatus ? `fact:niq_risk ${nutritionalStatus.id}` : "fact:niq_risk",
+    text: `The NIQ assessment indicates ${input.classification.label.toLocaleLowerCase()}${nutritionalStatus
+      ? `, with the patient currently classified as ${recordedLabel(nutritionalStatus.text).toLocaleLowerCase()}` : ""}.`,
+  }];
+  const appetite = evidence.find(row => row.id.startsWith("fact:assessment_appetite_status_"));
+  const activity = evidence.find(row => row.id.startsWith("fact:assessment_functional_capacity_"));
+  const answerLabel = (row: ReportEvidence) => recordedLabel(row.text.replace(/\. This does not establish a treatment cause\.$/u, "")).toLocaleLowerCase();
+  const symptom = reportedSymptoms.find(row => row.text.startsWith("You reported "));
+  const appetiteLabel = appetite ? answerLabel(appetite) : "";
+  const activityAndAppetite = new Intl.ListFormat("en-GB").format([
+    ...(appetiteLabel ? [appetiteLabel === "no appetite" ? appetiteLabel : `a ${appetiteLabel} appetite`] : []),
+    ...(activity ? [answerLabel(activity)] : []),
+  ]);
+  const symptoms = symptom?.text.replace(/^You reported |\.$/gu, "");
+  const findings = [activityAndAppetite, symptoms].filter(Boolean).join(", along with ");
+  if (findings) {
+    interpretationRows.push({
+      id: [appetite?.id, activity?.id, symptom?.id].filter(Boolean).join(" "),
+      text: `The patient reports ${findings}.`,
+    });
+    const nauseaImpact = evidence.find(row => row.id.startsWith("interpretation:impact:")
+      && /^Reported symptom match: [^.]*\bnausea\b[^.]*\. Approved rationale for [^:]+: Nausea(?: and vomiting)? can reduce food\b/iu.test(row.text));
+    if (symptom && nauseaImpact) interpretationRows.push({
+      id: `${symptom.id} ${nauseaImpact.id}`,
+      text: "If nausea persists, it may reduce food intake.",
+    });
+  } else {
+    const weight = evidence.find(row => row.id === "fact:weight_direction");
+    const change = weight?.text.match(/^Recorded weight (gain|loss): ([\d.]+) kg previously and ([\d.]+) kg currently \(([\d.]+)%\)\./u);
+    if (weight && change) {
+      interpretationRows.push({ id: weight.id, text: `Recorded weight changed from ${change[2]} to ${change[3]} kg, a ${change[4]}% ${change[1]}.` });
+    }
+  }
+  const treatmentList = new Intl.ListFormat("en-GB").format(treatmentTypes.map(row => recordedLabel(row.text)));
+  if (treatmentStatus || treatmentList) {
+    const status = treatmentStatus ? recordedLabel(treatmentStatus.text) : "";
+    const context = status === "Newly Diagnosed" ? "The patient is newly diagnosed"
+      : status === "Under Treatment" ? "The patient is under treatment"
+      : status === "Post Treatment" || status === "Post-Treatment" ? "The patient is post-treatment" : "";
+    const planned = evidence.find(row => row.id === "fact:planned_treatment_start");
+    interpretationRows.push({
+      id: [treatmentStatus?.id, planned?.id, ...treatmentTypes.map(row => row.id)].filter(Boolean).join(" "),
+      text: context
+        ? sentence(`${context}${treatmentList ? `, with ${treatmentList} ${planned ? "planned" : "documented"}` : ""}`)
+        : treatmentList ? sentence(`${treatmentList} is ${planned ? "planned" : "documented"}`)
+          : sentence(`The recorded treatment status is ${status.toLocaleLowerCase()}`),
+    });
+  }
+  const nutritionFollowUp = monitoring.find(row => row.id.startsWith("rule:nutrition:")
+    && /\b(?:weight|appetite|intake|symptoms?)\b/iu.test(row.text) && !row.text.includes("\n"));
+  if (nutritionFollowUp) interpretationRows.push({ ...nutritionFollowUp, text: sentence(nutritionFollowUp.text) });
+  // Keep complete sentences and their citations. The chart and care sections retain the underlying detail.
+  const conciseInterpretation: typeof interpretationRows = [];
+  for (const row of interpretationRows) {
+    const candidate = [...conciseInterpretation, row];
+    if (countInterpretationWords(part(candidate).text) <= MAX_NUTRITION_INTERPRETATION_WORDS) conciseInterpretation.push(row);
+  }
+  const interpretation = part(conciseInterpretation);
   const narrative: CompleteReportNarrative = {
     // Clinical facts already have their own cards; interpretation stays brief.
     overview: part([]),
-    keyFindings: { ...part(interpretationRows), text: part(interpretationRows).text.replace(/\n+/g, " ") },
+    keyFindings: { ...interpretation, text: interpretation.text.replace(/\n+/g, " ") },
     actionSummary: part(action ? [action] : []),
     monitoringSummary: part(monitoring),
     overallSummary: summary,

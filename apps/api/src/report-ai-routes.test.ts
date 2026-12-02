@@ -313,7 +313,7 @@ test("a failed model pass recovers factual interpretation without forcing emphas
   });
   const body = await (await call("report-content", request())).json();
   expect(body.status).toBe("READY");
-  expect(body.narrative.keyFindings.text.replaceAll("**", "")).toContain("Your NIQ score of 12 indicates low risk.");
+  expect(body.narrative.keyFindings.text.replaceAll("**", "")).toContain("The NIQ assessment indicates low risk");
   expect(body.narrative.keyFindings.evidenceIds).toContain("fact:niq_risk");
   expect(attempts).toBe(1);
 });
@@ -1126,19 +1126,36 @@ test("model punctuation and emoji are cleaned before independent clinical review
   expect(validateNarrative(normalizeNarrativePunctuation(styled), [{ id: "fact:niq_risk", text: "Review risk and monitor intake." }]).issues).not.toContain("overview:REPORT_STYLE");
 });
 
-test("caller supplied observation labels never enter model context", async () => {
+test.each(["legacy", "approved_niq"] as const)("%s prompts exclude patient identifiers and calendar dates", async (format) => {
+  const approved = format === "approved_niq";
   const prompts: string[] = [];
-  const { call, request, facts } = await setup((step, _call, user) => {
-    prompts.push(user);
+  const { call, request, facts } = await setup((step, _call, user, system) => {
+    prompts.push(system + "\n" + user);
+    if (approved) return step === "reviewer" ? acceptedApprovedEdition : approvedTestEdition;
     return step === "reviewer" ? { accepted: true, issues: [] } : safeNarrative;
   });
-  const response = await call("report-content", request({ facts: {
-    ...facts, observations: [{ id: "current_weight_kg", label: "Patient Name Secret", value: "68.4", unit: "secret unit" }],
-  } }));
+  const input = request({ ...(approved ? { reportFormat: format } : {}), facts: {
+    ...facts,
+    plannedTreatmentStartDate: "2026-02-17",
+    weightComparison: { source: "assessment_history", previousWeightKg: 70, currentWeightKg: 68.4,
+      previousDate: "2025-12-03", currentDate: facts.assessmentDate, changePercent: -2.3 },
+    observations: [{ id: "current_weight_kg", label: "Patient Name Secret", value: "68.4", unit: "secret unit",
+      measuredAt: "2025-12-16", measurementSource: "historical", sourceAssessmentReference: "private-scan-reference" }],
+  } });
+  const response = await call("report-content", input);
   expect(response.status).toBe(200);
-  expect(prompts.join(" ")).not.toContain("Patient Name Secret");
-  expect(prompts.join(" ")).not.toContain("secret unit");
-  expect(prompts.join(" ")).toContain("Current weight: 68.4 kg");
+  expect(prompts.length).toBeGreaterThanOrEqual(2);
+  const outbound = prompts.join("\n");
+  for (const privateValue of ["Patient Name Secret", "secret unit", "private-scan-reference", "2025-12-16", "2025-12-03",
+    facts.assessmentDate, "2026-02-17", input.assessmentReference, input.resultReference, input.idempotencyKey]) {
+    expect(outbound).not.toContain(privateValue);
+  }
+  expect(outbound).toContain("Current weight: 68.4 kg");
+  expect(outbound).toContain("Treatment is planned to start after this assessment");
+  if (approved) {
+    expect(outbound).toContain("with the patient currently classified as [exact nutritional status]");
+    expect(outbound).toContain("verify that each interpretation is supported");
+  }
 });
 
 test("provider payment failure uses the automatic verified rule fallback", async () => {
@@ -1264,6 +1281,22 @@ const approvedTestEdition = {
 };
 const acceptedApprovedEdition = Object.fromEntries(Object.keys(approvedTestEdition).map(field => [field, { accepted: true, reason: "" }]));
 
+test("approved report retries an interpretation that exceeds the Assess word limit", async () => {
+  let writerCalls = 0;
+  const f = await setup((step, _call, user) => {
+    if (step === "reviewer") return acceptedApprovedEdition;
+    if (++writerCalls === 1) return { ...approvedTestEdition,
+      keyFindings: { ...approvedTestEdition.keyFindings, text: "Finding ".repeat(96).trim() } };
+    expect(user).toContain("one paragraph of at most 95 words");
+    return approvedTestEdition;
+  });
+  const response = await f.call("report-content", f.request({ reportFormat: "approved_niq" }));
+  expect(response.status).toBe(200);
+  expect(writerCalls).toBe(2);
+  expect(await response.json()).toMatchObject({ generationMode: "AGENT",
+    narrative: { keyFindings: approvedTestEdition.keyFindings } });
+});
+
 test("an approved report job completes without a supplement plan when cancer type is unknown", async () => {
   const f = await setup(step => step === "reviewer" ? acceptedApprovedEdition : approvedTestEdition);
   const submission = await f.call("report-content/jobs", f.request({ reportFormat: "approved_niq", facts: {
@@ -1369,7 +1402,7 @@ test("a queued approved job can recover across a compatible prompt-version rollo
     headers: { authorization: `Bearer ${f.token}` },
   })).json();
   expect(poll).toMatchObject({ status: "READY", attempts: 2, response: { generationMode: "AGENT", runId: run.id } });
-  expect(run.promptVersion).toEndWith("-approved-niq-15");
+  expect(run.promptVersion).toEndWith("-approved-niq-18");
   expect(runs.runs).toHaveLength(1);
 });
 
