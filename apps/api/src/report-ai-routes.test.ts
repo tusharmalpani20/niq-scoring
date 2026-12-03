@@ -1453,7 +1453,7 @@ test("a queued approved job can recover across a compatible prompt-version rollo
     headers: { authorization: `Bearer ${f.token}` },
   })).json();
   expect(poll).toMatchObject({ status: "READY", attempts: 2, response: { generationMode: "AGENT", runId: run.id } });
-  expect(run.promptVersion).toEndWith("-approved-niq-21");
+  expect(run.promptVersion).toEndWith("-approved-niq-22");
   expect(runs.runs).toHaveLength(1);
 });
 

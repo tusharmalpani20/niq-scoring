@@ -110,6 +110,16 @@ test("interpretation uses matched rationale only for symptoms recorded in the as
   ];
   const treated = buildDeterministicReportFallback({ facts, classification, guidance: packet, evidence: treatmentEvidence }).narrative.keyFindings;
   expect(treated.text).toContain("The patient is currently receiving cytotoxic chemotherapy.");
+  expect(treated.text.replaceAll("**", "")).toEndWith("If mouth sores persist, they may make eating painful.");
+
+  packet.approvedSections!.drugClassRows[0]!.intervention += "\nMonitor dietary intake and body weight, with dietitian review during each treatment cycle.";
+  expect(reportEvidence(definition, facts, classification, packet).some(row => row.id.startsWith("interpretation:follow-up:"))).toBe(false);
+  facts.treatmentStatusId = "treatment_status_under_treatment";
+  facts.treatmentTypeIds = ["current_cancer_treatment_chemotherapy"];
+  const withReview = reportEvidence(definition, facts, classification, packet);
+  const withClosing = buildDeterministicReportFallback({ facts, classification, guidance: packet, evidence: withReview }).narrative.keyFindings;
+  expect(withClosing.text.replaceAll("**", "")).toEndWith("The dietitian should review food intake and weight each treatment cycle to check for any decline.");
+  expect(withClosing.evidenceIds).toContain("interpretation:follow-up:nausea");
 });
 
 test("report packet applies only the approved legacy Invigour preparation correction", () => {

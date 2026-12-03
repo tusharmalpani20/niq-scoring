@@ -9,6 +9,7 @@ import { productExceptionActionText, productIdentityName, productPlanItems } fro
 import { cancerTypeIds, cancerTypeLabels } from "@niq-scoring/contracts/cancer-type-ids";
 import type { Product } from "./product-catalog";
 import { buildApprovedReportSections, matchingWorkbookRows, workbookReportId } from "./approved-report-sections";
+import { approvedLine } from "./approved-report-source-lines";
 import { foodExclusions } from "./report-food-catalog";
 
 const id = z.string().regex(/^[a-z][a-z0-9_]{0,79}$/);
@@ -402,6 +403,17 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
       id: `interpretation:impact:${row.id}`,
       text: `Reported symptom match: ${matched.join(", ")}. Approved rationale for ${row.effect}: ${row.rationale}`,
     });
+  }
+  if (facts.treatmentStatusId === "treatment_status_under_treatment") {
+    const rows = packet.approvedSections?.drugClassRows ?? [];
+    const scheduledReview = rows.find(row => approvedLine([row], "intervention",
+      /^Monitor dietary intake and body weight, with dietitian review during each treatment cycle\.$/iu));
+    const reducedIntakeReview = rows.find(row => row.classId === null && /^reduced intake · weight loss$/iu.test(row.effect)
+      && approvedLine([row], "intervention", /^In moderately malnourished: Active intervention from the start: enrichment, symptom control and dietitian review each cycle\.$/iu));
+    if (scheduledReview) evidence.push({ id: `interpretation:follow-up:${scheduledReview.id}`,
+      text: "The dietitian should review food intake and weight each treatment cycle to check for any decline." });
+    else if (reducedIntakeReview) evidence.push({ id: `interpretation:follow-up:${reducedIntakeReview.id}`,
+      text: "The dietitian should review nutrition each treatment cycle to identify problems with food intake and guide symptom support." });
   }
   for (const rowId of new Set(facts.confirmedToxicityIds)) {
     const row = definition.reportGuidance?.toxicity.find(item => item.id === rowId);
