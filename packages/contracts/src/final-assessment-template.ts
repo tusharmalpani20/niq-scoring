@@ -151,6 +151,8 @@ export function confirmedAssessmentSamples(): FinalAssessmentDefinition["samples
   ];
 }
 
+export const vitaminCSupplementOption = option("supplements_intake_vitamin_c", "Vitamin C");
+
 export function createFinalAssessmentTemplate(name: string): FinalAssessmentDefinition {
   const definition: FinalAssessmentDefinition = { ...upgradeFinalAssessmentDefinition(createLegacyFinalAssessmentTemplate(name)), faceScanScoring: structuredClone(DEFAULT_FACE_SCAN_SCORING_CONFIG), stressScoring: structuredClone(DEFAULT_STRESS_SCORING_CONFIG), reportGuidance: initialReportGuidance(), carePlanGuidance: initialCarePlanGuidance() };
   definition.reportGuidance!.toxicity = definition.reportGuidance!.toxicity.map(row => ({ ...row, match: toxicityMatchSuggestion(definition, row) }));

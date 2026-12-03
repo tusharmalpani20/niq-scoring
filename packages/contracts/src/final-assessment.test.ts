@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createFinalAssessmentTemplate, createLegacyFinalAssessmentTemplate, upgradeFinalAssessmentDefinition, withDefaultRiskCategoryColors } from "./final-assessment-template";
+import { createFinalAssessmentTemplate, createLegacyFinalAssessmentTemplate, upgradeFinalAssessmentDefinition, vitaminCSupplementOption, withDefaultRiskCategoryColors } from "./final-assessment-template";
 import { finalAssessmentDefinitionSchema } from "./final-assessment";
 import { isFixedFinalAssessmentDefinition, validateFinalAssessmentDefinition } from "./final-assessment-validation";
 import { publicQuestionnaire } from "./rule-public";
@@ -25,6 +25,16 @@ describe("final assessment profile contract", () => {
     stage.options[0]!.label = "Tampered option";
     expect(isFixedFinalAssessmentDefinition(definition)).toBe(false);
     expect(validateFinalAssessmentDefinition(definition).some(issue => issue.code === "FIXED_PROFILE_REQUIRED")).toBe(true);
+  });
+
+  test("allows the Vitamin C option in updated supplement rules and requires its score", () => {
+    const definition = createFinalAssessmentTemplate("Assessment with Vitamin C");
+    const field = definition.sections.flatMap(section => section.fields).find(item => item.id === "supplements_intake");
+    if (field?.kind !== "multi_select") throw new Error("supplements fixture");
+    field.options.push(vitaminCSupplementOption);
+    expect(validateFinalAssessmentDefinition(definition)).toContainEqual(expect.objectContaining({ code: "MISSING_OPTION_POINTS" }));
+    field.scoring.points.push({ optionId: vitaminCSupplementOption.id, points: 1 });
+    expect(validateFinalAssessmentDefinition(definition)).toEqual([]);
   });
 
   test("accepts configured category colors and reads definitions saved before colors existed", () => {

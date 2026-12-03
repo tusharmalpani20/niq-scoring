@@ -1,5 +1,5 @@
 import { TOXICITY_NON_SYMPTOM_OPTION_IDS, TOXICITY_SYMPTOM_FIELD_IDS, finalAssessmentDefinitionSchema, type FinalAssessmentDefinition, type FinalAssessmentField } from "./final-assessment";
-import { createFinalAssessmentTemplate, createLegacyFinalAssessmentTemplate } from "./final-assessment-template";
+import { createFinalAssessmentTemplate, createLegacyFinalAssessmentTemplate, vitaminCSupplementOption } from "./final-assessment-template";
 import type { DefinitionIssue } from "./rule-definition";
 import { cancerTypeIds } from "./cancer-type-ids";
 import { RADIOTHERAPY_TREATMENT_ID } from "./care-plan-guidance";
@@ -43,6 +43,12 @@ export function isFixedFinalAssessmentDefinition(value: unknown): value is Final
   const expected = (parsed.data.provisional.status === "CLIENT_CONFIRMED" ? createFinalAssessmentTemplate : createLegacyFinalAssessmentTemplate)(parsed.data.name);
   if (actual === stable(fixedStructure(expected))) return true;
   if (parsed.data.provisional.status !== "CLIENT_CONFIRMED") return false;
+  const supplements = expected.sections.find(section => section.id === "treatment")?.fields.find(field => field.id === "supplements_intake");
+  if (supplements?.kind === "multi_select") {
+    supplements.options.push(vitaminCSupplementOption);
+    if (actual === stable(fixedStructure(expected))) return true;
+    supplements.options.pop();
+  }
   // Confirmed versions created before dietary stress was removed retain their
   // original question and score. They remain valid for pinned assessments.
   const previous = structuredClone(expected);
