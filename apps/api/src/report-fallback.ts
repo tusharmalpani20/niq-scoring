@@ -368,12 +368,22 @@ export function buildDeterministicReportFallback(input: {
       id: [appetite?.id, activity?.id, symptom?.id].filter(Boolean).join(" "),
       text: `The patient reports ${findings}.`,
     });
-    const nauseaImpact = evidence.find(row => row.id.startsWith("interpretation:impact:")
-      && /^Reported symptom match: [^.]*\bnausea\b[^.]*\. Approved rationale for [^:]+: Nausea(?: and vomiting)? can reduce food\b/iu.test(row.text));
-    if (symptom && nauseaImpact) interpretationRows.push({
-      id: `${symptom.id} ${nauseaImpact.id}`,
-      text: "If nausea persists, it may reduce food intake.",
-    });
+    if (symptom) {
+      const impacts = evidence.filter(row => row.id.startsWith("interpretation:impact:")).flatMap(row => {
+        const match = /^Reported symptom match: ([^.]+)\. Approved rationale for [^:]+:\s*([\s\S]+)$/u.exec(row.text);
+        return match ? [{ id: row.id, terms: reportSymptomTerms(match[1]!), rationale: match[2]! }] : [];
+      });
+      // Use only direct, recognisable rationales from the matched workbook rows.
+      const supported = [
+        { term: "nausea", rationale: /^Nausea(?: and vomiting)? can reduce food\b/iu, text: "If nausea persists, it may reduce food intake." },
+        { term: "mucositis", rationale: /^(?:MUCOSITIS · SORE MOUTH\s+)?Painful eating\b|^Oral inflammation and painful sores can make chewing\b|^Painful mouth limits chewing\b/iu, text: "If mouth sores persist, they may make eating painful." },
+        { term: "taste_changes", rationale: /^Altered taste can reduce food enjoyment\b/iu, text: "If taste changes persist, they may make food less enjoyable." },
+      ];
+      for (const { term, rationale, text } of supported) {
+        const impact = impacts.find(row => row.terms.includes(term) && rationale.test(row.rationale));
+        if (impact) interpretationRows.push({ id: `${symptom.id} ${impact.id}`, text });
+      }
+    }
   } else {
     const weight = evidence.find(row => row.id === "fact:weight_direction");
     const change = weight?.text.match(/^Recorded weight (gain|loss): ([\d.]+) kg previously and ([\d.]+) kg currently \(([\d.]+)%\)\./u);

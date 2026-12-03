@@ -96,6 +96,13 @@ test("interpretation uses matched rationale only for symptoms recorded in the as
   expect(interpretation.text.replaceAll("**", "")).toContain("If nausea persists, it may reduce food intake.");
   expect(interpretation.text).not.toMatch(/vomit|mucositis/i);
   expect(interpretation.evidenceIds).toContain("interpretation:impact:nausea");
+
+  facts.assessmentAnswers!.dietary_symptoms = ["dietary_symptoms_mouth_sores"];
+  const withMouthSores = reportEvidence(definition, facts, classification, packet);
+  const combined = buildDeterministicReportFallback({ facts, classification, guidance: packet, evidence: withMouthSores }).narrative.keyFindings;
+  expect(combined.text.replaceAll("**", "")).toContain("If mouth sores persist, they may make eating painful.");
+  expect(combined.evidenceIds).toContain("interpretation:impact:mouth");
+  expect(combined.text).not.toMatch(/vomit/i);
 });
 
 test("report packet applies only the approved legacy Invigour preparation correction", () => {
