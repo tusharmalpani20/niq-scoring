@@ -46,16 +46,17 @@ test("fallback interpretation is a paragraph and every possible-effect card carr
   const result = buildDeterministicReportFallback({ facts, classification: { id: "moderate", label: "Moderate Risk" }, guidance: packet, evidence });
   expect(result.narrative.keyFindings.text).not.toContain("\n");
   const paragraph = result.narrative.keyFindings.text.replace(/\*\*/g, "");
-  expect(paragraph).toStartWith("The NIQ assessment indicates moderate risk");
+  expect(paragraph).toStartWith("The NIQ assessment indicates moderate nutritional risk");
   expect(paragraph.split(".")[0]).toContain("moderately nourished");
   expect(paragraph).toContain("newly diagnosed");
-  expect(paragraph).toContain("Chemotherapy (Cytotoxic) planned.");
+  expect(paragraph).toContain("cytotoxic chemotherapy planned.");
   expect(paragraph).not.toMatch(/adequate food intake|treatment is underway/i);
   expect(result.narrative.keyFindings.evidenceIds).toContain("fact:nutritional_status");
   expect(result.narrative.keyFindings.evidenceIds).toContain("fact:treatment_status");
   expect(countInterpretationWords(paragraph)).toBeLessThanOrEqual(MAX_NUTRITION_INTERPRETATION_WORDS);
   expect(paragraph).not.toMatch(/kg|BMI|Assessment records/);
-  expect(paragraph).toContain("The patient reports a normal appetite and reduced activity, along with nausea, difficulty swallowing and mouth sores.");
+  expect(paragraph).toContain("The patient reports nausea, difficulty swallowing and mouth sores, with a normal appetite and reduced activity.");
+  expect(paragraph).not.toMatch(/[;—]/u);
   expect(result.guidance.possibleToxicities.length).toBeGreaterThan(0);
   const mouth = result.guidance.possibleToxicities.find(row => /mouth|mucositis/i.test(row.expectedToxicity));
   expect(mouth?.summary).toMatch(/soft|moist/i);
@@ -103,6 +104,12 @@ test("interpretation uses matched rationale only for symptoms recorded in the as
   expect(combined.text.replaceAll("**", "")).toContain("If mouth sores persist, they may make eating painful.");
   expect(combined.evidenceIds).toContain("interpretation:impact:mouth");
   expect(combined.text).not.toMatch(/vomit/i);
+  const treatmentEvidence = [...withMouthSores,
+    { id: "fact:treatment_status", text: "Recorded treatment status: Under Treatment." },
+    { id: "fact:treatment_type_current_cancer_treatment_chemotherapy", text: "Recorded current cancer treatment: Chemotherapy (Cytotoxic)." },
+  ];
+  const treated = buildDeterministicReportFallback({ facts, classification, guidance: packet, evidence: treatmentEvidence }).narrative.keyFindings;
+  expect(treated.text).toContain("The patient is currently receiving cytotoxic chemotherapy.");
 });
 
 test("report packet applies only the approved legacy Invigour preparation correction", () => {

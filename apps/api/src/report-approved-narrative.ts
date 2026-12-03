@@ -154,6 +154,10 @@ patientPlan is a selective one-page patient handout. Use up to five distinct eve
       issues = [`Write keyFindings as one paragraph of at most ${MAX_NUTRITION_INTERPRETATION_WORDS} words. Use only the most relevant supported facts.`];
       continue;
     }
+    if (/[;—]/u.test(edits.keyFindings.text)) {
+      issues = ["Rewrite keyFindings in complete sentences without semicolons or em dashes."];
+      continue;
+    }
     const patientPlan = checkedPatientPlan(unreviewedPlan, input.baseline, input.evidence);
     const clinicianManagement = selectClinicianManagement(clinicianLineIds, clinicianSources);
     const reviewClinician = clinicianManagement.length > 0;

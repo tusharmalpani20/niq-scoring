@@ -313,7 +313,7 @@ test("a failed model pass recovers factual interpretation without forcing emphas
   });
   const body = await (await call("report-content", request())).json();
   expect(body.status).toBe("READY");
-  expect(body.narrative.keyFindings.text.replaceAll("**", "")).toContain("The NIQ assessment indicates low risk");
+  expect(body.narrative.keyFindings.text.replaceAll("**", "")).toContain("The NIQ assessment indicates low nutritional risk");
   expect(body.narrative.keyFindings.evidenceIds).toContain("fact:niq_risk");
   expect(attempts).toBe(1);
 });
@@ -1333,6 +1333,21 @@ test("approved report retries an interpretation that exceeds the Assess word lim
     narrative: { keyFindings: approvedTestEdition.keyFindings } });
 });
 
+test("approved report retries semicolons and em dashes in the interpretation before review", async () => {
+  let writerCalls = 0;
+  const f = await setup((step, _call, user) => {
+    if (step === "reviewer") return acceptedApprovedEdition;
+    if (++writerCalls === 1) return { ...approvedTestEdition,
+      keyFindings: { ...approvedTestEdition.keyFindings, text: "Low nutritional risk; the score is 12 — as recorded." } };
+    expect(user).toContain("without semicolons or em dashes");
+    return approvedTestEdition;
+  });
+  const response = await f.call("report-content", f.request({ reportFormat: "approved_niq" }));
+  expect(response.status).toBe(200);
+  expect(writerCalls).toBe(2);
+  expect(await response.json()).toMatchObject({ generationMode: "AGENT", narrative: { keyFindings: approvedTestEdition.keyFindings } });
+});
+
 test("an approved report job completes without a supplement plan when cancer type is unknown", async () => {
   const f = await setup(step => step === "reviewer" ? acceptedApprovedEdition : approvedTestEdition);
   const submission = await f.call("report-content/jobs", f.request({ reportFormat: "approved_niq", facts: {
@@ -1438,7 +1453,7 @@ test("a queued approved job can recover across a compatible prompt-version rollo
     headers: { authorization: `Bearer ${f.token}` },
   })).json();
   expect(poll).toMatchObject({ status: "READY", attempts: 2, response: { generationMode: "AGENT", runId: run.id } });
-  expect(run.promptVersion).toEndWith("-approved-niq-20");
+  expect(run.promptVersion).toEndWith("-approved-niq-21");
   expect(runs.runs).toHaveLength(1);
 });
 

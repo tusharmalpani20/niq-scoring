@@ -347,9 +347,10 @@ export function buildDeterministicReportFallback(input: {
   const nutritionalStatus = evidence.find(row => row.id === "fact:nutritional_status");
   const treatmentStatus = evidence.find(row => row.id === "fact:treatment_status");
   const treatmentTypes = evidence.filter(row => row.id.startsWith("fact:treatment_type_"));
+  const risk = input.classification.label.toLocaleLowerCase().replace(/\b(low|moderate|high) risk\b/u, "$1 nutritional risk");
   const interpretationRows = [{
     id: nutritionalStatus ? `fact:niq_risk ${nutritionalStatus.id}` : "fact:niq_risk",
-    text: `The NIQ assessment indicates ${input.classification.label.toLocaleLowerCase()}${nutritionalStatus
+    text: `The NIQ assessment indicates ${risk}${nutritionalStatus
       ? `, with the patient currently classified as ${recordedLabel(nutritionalStatus.text).toLocaleLowerCase()}` : ""}.`,
   }];
   const appetite = evidence.find(row => row.id.startsWith("fact:assessment_appetite_status_"));
@@ -361,8 +362,8 @@ export function buildDeterministicReportFallback(input: {
     ...(appetiteLabel ? [appetiteLabel === "no appetite" ? appetiteLabel : `a ${appetiteLabel} appetite`] : []),
     ...(activity ? [answerLabel(activity)] : []),
   ]);
-  const symptoms = symptom?.text.replace(/^You reported |\.$/gu, "");
-  const findings = [activityAndAppetite, symptoms].filter(Boolean).join(", along with ");
+  const symptoms = symptom?.text.replace(/^You reported |\.$/gu, "").replace(/\bacidity\s*\/\s*reflux\b/giu, "acid reflux");
+  const findings = [symptoms, activityAndAppetite].filter(Boolean).join(", with ");
   if (findings) {
     interpretationRows.push({
       id: [appetite?.id, activity?.id, symptom?.id].filter(Boolean).join(" "),
@@ -391,7 +392,8 @@ export function buildDeterministicReportFallback(input: {
       interpretationRows.push({ id: weight.id, text: `Recorded weight changed from ${change[2]} to ${change[3]} kg, a ${change[4]}% ${change[1]}.` });
     }
   }
-  const treatmentList = new Intl.ListFormat("en-GB").format(treatmentTypes.map(row => recordedLabel(row.text)));
+  const treatmentList = new Intl.ListFormat("en-GB").format(treatmentTypes.map(row =>
+    recordedLabel(row.text).toLocaleLowerCase().replace(/^chemotherapy \(cytotoxic\)$/u, "cytotoxic chemotherapy")));
   if (treatmentStatus || treatmentList) {
     const status = treatmentStatus ? recordedLabel(treatmentStatus.text) : "";
     const context = status === "Newly Diagnosed" ? "The patient is newly diagnosed"
@@ -400,14 +402,16 @@ export function buildDeterministicReportFallback(input: {
     const planned = evidence.find(row => row.id === "fact:planned_treatment_start");
     interpretationRows.push({
       id: [treatmentStatus?.id, planned?.id, ...treatmentTypes.map(row => row.id)].filter(Boolean).join(" "),
-      text: context
+      text: status === "Under Treatment" && treatmentList && !planned ? sentence(`The patient is currently receiving ${treatmentList}`) : context
         ? sentence(`${context}${treatmentList ? `, with ${treatmentList} ${planned ? "planned" : "documented"}` : ""}`)
         : treatmentList ? sentence(`${treatmentList} is ${planned ? "planned" : "documented"}`)
           : sentence(`The recorded treatment status is ${status.toLocaleLowerCase()}`),
     });
   }
   const nutritionFollowUp = monitoring.find(row => row.id.startsWith("rule:nutrition:")
-    && /\b(?:weight|appetite|intake|symptoms?)\b/iu.test(row.text) && !row.text.includes("\n"));
+    && /\b(?:weight|appetite|intake|symptoms?)\b/iu.test(row.text)
+    && /\b(?:daily|weekly|every|each|before|after|during|at the next)\b/iu.test(row.text)
+    && !/[;—\n]/u.test(row.text));
   if (nutritionFollowUp) interpretationRows.push({ ...nutritionFollowUp, text: sentence(nutritionFollowUp.text) });
   // Keep complete sentences and their citations. The chart and care sections retain the underlying detail.
   const conciseInterpretation: typeof interpretationRows = [];
@@ -415,7 +419,7 @@ export function buildDeterministicReportFallback(input: {
     const candidate = [...conciseInterpretation, row];
     if (countInterpretationWords(part(candidate).text) <= MAX_NUTRITION_INTERPRETATION_WORDS) conciseInterpretation.push(row);
   }
-  const interpretation = part(conciseInterpretation);
+  const interpretation = part(conciseInterpretation.map(row => ({ ...row, text: row.text.replace(/\s*[;—]\s*/gu, ", ") })));
   const narrative: CompleteReportNarrative = {
     // Clinical facts already have their own cards; interpretation stays brief.
     overview: part([]),
