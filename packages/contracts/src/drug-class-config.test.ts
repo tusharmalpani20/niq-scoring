@@ -5,11 +5,11 @@ import { finalAssessmentDefinitionSchema } from "./final-assessment";
 import { validateFinalAssessmentDefinition } from "./final-assessment-validation";
 import { publicQuestionnaire } from "./rule-public";
 
-test("new drafts seed 16 workbook classes plus the generic Other option", () => {
+test("new drafts seed 15 workbook classes plus the generic Other option", () => {
   const definition = createFinalAssessmentTemplate("Drug class draft");
-  expect(definition.drugClassConfig?.classes).toHaveLength(17);
+  expect(definition.drugClassConfig?.classes).toHaveLength(16);
   expect(definition.drugClassConfig?.classes.at(-1)).toEqual({ id: "other", label: "Other" });
-  expect(definition.drugClassConfig?.suggestions).toHaveLength(93);
+  expect(definition.drugClassConfig?.suggestions).toHaveLength(90);
   expect(definition.drugClassConfig?.suggestions.every(item => item.cancerTypeId !== null)).toBe(true);
   expect(definition.drugClassConfig?.classes.every(item => item.guidance === undefined)).toBe(true);
   expect(validateFinalAssessmentDefinition(definition)).toEqual([]);
@@ -26,7 +26,7 @@ test("baseline class associations match the workbook treatment categories and ca
     ],
     current_cancer_treatment_targeted: [
       "Tyrosine kinase inhibitors", "PARP inhibitors", "HER2-targeted antibodies",
-      "CD20 monoclonal antibodies", "CDK4/6 inhibitors",
+      "CDK4/6 inhibitors",
     ],
     current_cancer_treatment_immunotherapy: ["Immune checkpoint inhibitors"],
     current_cancer_treatment_hormonal: [
@@ -75,6 +75,7 @@ test("public questionnaire includes only class labels and suggestions", () => {
   const publicView = publicQuestionnaire(definition);
   expect(publicView.formatVersion).toBe(2);
   if (publicView.formatVersion !== 2) throw new Error("Expected final assessment");
+  expect(JSON.stringify(publicView.drugClassConfig)).not.toContain("cd20_monoclonal_antibodies");
   expect(publicView.drugClassConfig?.classes[0]).toEqual({ id: "taxanes", label: "Taxanes" });
   expect(JSON.stringify(publicView)).not.toContain("Private class-wide guidance");
   expect(publicView.drugClassConfig?.suggestions[0]).toEqual({

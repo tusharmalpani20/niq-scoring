@@ -100,10 +100,10 @@ describe("versioned report guidance", () => {
     const first = createFinalAssessmentTemplate("First draft");
     const second = createFinalAssessmentTemplate("Second draft");
     const rows = first.reportGuidance!.toxicity;
-    expect(rows).toHaveLength(136);
-    expect(rows.filter(row => row.match?.mode === "assessment_answer")).toHaveLength(46);
+    expect(rows).toHaveLength(130);
+    expect(rows.filter(row => row.match?.mode === "assessment_answer")).toHaveLength(43);
     expect(rows.filter(row => row.match?.mode === "weight_change")).toHaveLength(3);
-    expect(rows.filter(row => row.match?.mode === "clinician_confirmation")).toHaveLength(87);
+    expect(rows.filter(row => row.match?.mode === "clinician_confirmation")).toHaveLength(84);
     expect(rows.every(row => row.match)).toBe(true);
     expect(rows.find(row => row.id === "toxicity_row_009")?.match).toMatchObject({ mode: "assessment_answer", operator: "any" });
     expect(rows.find(row => row.id === "toxicity_row_080")?.match).toEqual({ mode: "clinician_confirmation" });
@@ -122,9 +122,9 @@ describe("versioned report guidance", () => {
     expect(guidance.nutrition.map(row => [row.riskCategoryId, row.source.location])).toEqual([
       ["high", "row 2"], ["moderate", "row 3"], ["low", "row 4"],
     ]);
-    expect(guidance.toxicity).toHaveLength(136);
-    expect(guidance.toxicity.map(row => row.source.location)).toEqual(Array.from({ length: 136 }, (_, index) => `row ${index + 2}`));
-    expect(new Set(guidance.toxicity.map(row => row.classId)).size).toBe(16);
+    expect(guidance.toxicity).toHaveLength(130);
+    expect(guidance.toxicity.map(row => row.source.location)).toEqual(Array.from({ length: 136 }, (_, index) => index + 2).filter(row => row < 91 || row > 96).map(row => `row ${row}`));
+    expect(new Set(guidance.toxicity.map(row => row.classId)).size).toBe(15);
     expect(guidance.nutrition[0]?.clinicalActions).toContain("≥75%");
     expect(guidance.toxicity[0]?.nutritionalInterventions).toContain("→ contact the oncologist");
     expect(guidance.toxicity.find(row => row.id === "toxicity_row_006")?.expectedToxicity).toBe("Diarrhea");

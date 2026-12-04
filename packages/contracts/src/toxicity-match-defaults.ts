@@ -13,13 +13,13 @@ const mouthSores = [3, 13, 22, 38, 52, 60, 87, 132];
 const tasteChanges = [5, 36, 67];
 // Row 080 combines constipation and diarrhea advice; either answer alone
 // would expose both plans, so it remains a clinician-confirmation proposal.
-const diarrhea = [6, 24, 39, 62, 82, 96, 130];
+const diarrhea = [6, 24, 39, 62, 82, 130];
 const constipation = [17, 25];
-const nausea = [11, 59, 68, 94, 113];
+const nausea = [11, 59, 68, 113];
 // The shared advice is suitable for either reported symptom; vomiting-only
 // advice is already conditional in the source text ("if vomiting").
 const nauseaOrVomiting = [12, 20, 29, 41, 50, 75, 83, 131];
-const fatigue = [18, 28, 77, 95, 119];
+const fatigue = [18, 28, 77, 119];
 // These four rows have the same fatigue and reduced-appetite guidance. The
 // clinician chose to show it when either symptom is reported.
 const fatigueOrReducedAppetite = [9, 86, 103, 133];

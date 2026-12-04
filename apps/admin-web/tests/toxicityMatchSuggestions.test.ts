@@ -8,10 +8,10 @@ describe("toxicity match review proposals", () => {
     const definition = createFinalAssessmentTemplate("Review proposals");
     const rows = definition.reportGuidance!.toxicity;
     const proposed = rows.map(row => toxicityMatchSuggestion(definition, row));
-    expect(rows).toHaveLength(136);
-    expect(proposed.filter(match => match?.mode === "assessment_answer")).toHaveLength(46);
+    expect(rows).toHaveLength(130);
+    expect(proposed.filter(match => match?.mode === "assessment_answer")).toHaveLength(43);
     expect(proposed.filter(match => match?.mode === "weight_change")).toHaveLength(3);
-    expect(proposed.filter(match => match?.mode === "clinician_confirmation")).toHaveLength(87);
+    expect(proposed.filter(match => match?.mode === "clinician_confirmation")).toHaveLength(84);
     expect(proposed.every(Boolean)).toBe(true);
     definition.reportGuidance!.toxicity = rows.map((row, index) => ({ ...row, match: proposed[index] }));
     expect(validateFinalAssessmentDefinition(definition)).toEqual([]);

@@ -99,9 +99,9 @@ describe("rule management API", () => {
     expect(created.status).toBe(201);
     const draft = await created.json() as RuleRecord;
     const definition = structuredClone(draft.definition) as FinalAssessmentDefinition;
-    expect(definition.reportGuidance!.toxicity.filter(row => row.match?.mode === "assessment_answer")).toHaveLength(46);
+    expect(definition.reportGuidance!.toxicity.filter(row => row.match?.mode === "assessment_answer")).toHaveLength(43);
     expect(definition.reportGuidance!.toxicity.filter(row => row.match?.mode === "weight_change")).toHaveLength(3);
-    expect(definition.reportGuidance!.toxicity.filter(row => row.match?.mode === "clinician_confirmation")).toHaveLength(87);
+    expect(definition.reportGuidance!.toxicity.filter(row => row.match?.mode === "clinician_confirmation")).toHaveLength(84);
     expect(draft.lifecycle).toBe("DRAFT");
     expect(draft.clinicalUsePermitted).toBe(false);
 

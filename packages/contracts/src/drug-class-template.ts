@@ -15,7 +15,6 @@ const workbookClasses = [
   ["tyrosine_kinase_inhibitors", "Tyrosine kinase inhibitors", "targeted"],
   ["parp_inhibitors", "PARP inhibitors", "targeted"],
   ["her2_targeted_antibodies", "HER2-targeted antibodies", "targeted"],
-  ["cd20_monoclonal_antibodies", "CD20 monoclonal antibodies", "targeted"],
   ["immune_checkpoint_inhibitors", "Immune checkpoint inhibitors", "immunotherapy"],
   ["anti_estrogens_serms", "Anti-estrogens / SERMs", "hormonal"],
   ["aromatase_inhibitors", "Aromatase inhibitors", "hormonal"],
@@ -53,7 +52,6 @@ const workbookCancerTypesByClass: Record<(typeof workbookClasses)[number][0], re
   tyrosine_kinase_inhibitors: [cancer.cml, cancer.gist, cancer.all, cancer.lung, cancer.pancreatic, cancer.her2PositiveBreast, cancer.liver, cancer.kidney, cancer.uterine, cancer.sarcoma, cancer.softTissue, cancer.colorectal, cancer.leukaemia, cancer.lymphoma, cancer.bCellLymphomas],
   parp_inhibitors: [cancer.ovarian, cancer.breast, cancer.prostate, cancer.pancreatic],
   her2_targeted_antibodies: [cancer.her2PositiveBreast, cancer.stomach, cancer.breast],
-  cd20_monoclonal_antibodies: [cancer.bCellLymphomas, cancer.leukaemia, cancer.lymphoma],
   immune_checkpoint_inhibitors: [cancer.lung, cancer.skin, cancer.kidney, cancer.liver, cancer.biliary],
   anti_estrogens_serms: [cancer.erPositiveBreast],
   aromatase_inhibitors: [cancer.erPositiveBreast],
@@ -63,7 +61,7 @@ const workbookCancerTypesByClass: Record<(typeof workbookClasses)[number][0], re
 
 export function initialDrugClassConfig(): DrugClassConfig {
   return {
-    // Other is a client-requested escape hatch, not a seventeenth workbook class.
+    // Other provides a generic choice when the class is absent.
     classes: [...workbookClasses.map(([id, label]) => ({ id, label })), { id: "other", label: "Other" }],
     suggestions: workbookClasses.flatMap(([classId, , treatment]) =>
       workbookCancerTypesByClass[classId].map(cancerTypeId => ({
