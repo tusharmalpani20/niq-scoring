@@ -25,7 +25,7 @@ test("fills both food panels with reviewed choices and limits triggered by recor
   ]);
   const guide = buildApprovedFoodGuide(context, ["cooked_lentils", "plain_yogurt", "cooked_oats", "mashed_pumpkin"]);
   expect(guide.eatMore.map(item => item.text)).toEqual([
-    "Boiled lentils, unsalted", "Plain low-fat yogurt made with pasteurized milk, if tolerated.",
+    "Boiled lentils, unsalted", "Choose plain low-fat yogurt made with pasteurized milk if you tolerate it.",
     "Oats cooked in water, unsalted", "Boiled and mashed pumpkin, unsalted",
   ]);
   expect(guide.limit).toHaveLength(5);
@@ -33,6 +33,8 @@ test("fills both food panels with reviewed choices and limits triggered by recor
     "assessment_diet_preference", "food_safety_iddsi_texture", "food_safety_nci_nausea",
     "food_safety_nci_nausea", "food_safety_fda_raw_milk",
   ]);
+  expect(finalizeFoodSuggestions(guide).eatMore[0]?.text)
+    .toBe("Ask your care team whether boiled lentils, unsalted, fits the texture they advised.");
 });
 
 test("excludes recorded allergens and defers examples for unresolved restrictions", () => {

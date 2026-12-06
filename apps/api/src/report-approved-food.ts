@@ -13,7 +13,7 @@ export type FoodChoice = Pick<FoodCandidate, "id" | "label" | "group">;
 type Source = { id: string; title: string; url?: string };
 type Tip = { text: string; sourceId: string };
 export type FoodSuggestionEdit = { id: string; text: string };
-export type FoodSuggestionSource = FoodSuggestionEdit & { kind: "discussion" | "limit" };
+export type FoodSuggestionSource = FoodSuggestionEdit & { kind: "discussion" | "eatMore" | "limit"; requiresTextureReview?: true };
 export type ApprovedFoodGuide = {
   plateGroups: { id: FoodGroup; label: string; foods: string[] }[];
   proteinLadder: { foodId: string; label: string; servingGrams: number; servingLabel?: string; proteinGrams: number; sourceId: string }[];
@@ -234,7 +234,7 @@ export function buildApprovedFoodGuide(context: FoodGuideContext, approvedIds?: 
       if (kidney) return tip(food.group === "protein" ? haemodialysisDietSource : kidneyFoodExampleSource,
         `Discuss ${food.label.toLowerCase()} with your renal dietitian.`);
       return food.id === "plain_yogurt"
-        ? tip(pasteurizationSource, "Plain low-fat yogurt made with pasteurized milk, if tolerated.")
+        ? tip(pasteurizationSource, "Choose plain low-fat yogurt made with pasteurized milk if you tolerate it.")
         : tip(food.source, food.label);
     }));
   if (diet && !kidneyGuide?.discussionOnly && approvedIds !== undefined && candidates.length && !hasPlateAndLadderCoverage(chosen, candidates))
@@ -247,8 +247,18 @@ export function buildApprovedFoodGuide(context: FoodGuideContext, approvedIds?: 
     ...(restrictions.exclusions.length ? { exclusions: restrictions.exclusions } : {}) };
 }
 
-export function foodSuggestionSources(guide: ApprovedFoodGuide): FoodSuggestionSource[] {
-  if (!guide.discussionExamples?.length) return [];
+const hasKidneyFoodNote = (guide: ApprovedFoodGuide) => guide.careNotes?.some(note => note.sourceId === kidneySource.id);
+const hasSwallowingFoodNote = (guide: ApprovedFoodGuide) => guide.careNotes?.some(note => note.sourceId === swallowingSource.id);
+
+export function foodSuggestionSources(guide: ApprovedFoodGuide, candidates: readonly FoodChoice[] = []): FoodSuggestionSource[] {
+  if (!guide.discussionExamples?.length) {
+    if (!guide.eatMore.length || hasKidneyFoodNote(guide)) return [];
+    // The selected plate may include foods outside the default card's top picks.
+    const needsTextureReview = hasSwallowingFoodNote(guide);
+    return candidates.filter(food => food.id !== "plain_yogurt")
+      .map(food => ({ id: `eat-more-${food.id}`, kind: "eatMore", text: food.label,
+        ...(needsTextureReview ? { requiresTextureReview: true as const } : {}) }));
+  }
   return [
     ...guide.discussionExamples.map(({ text }, index) => ({ id: `discussion-${index}`, kind: "discussion" as const, text })),
     // Fixed allergy, diet, and swallowing instructions bypass model editing.
@@ -260,18 +270,24 @@ export function foodSuggestionSources(guide: ApprovedFoodGuide): FoodSuggestionS
 export function finalizeFoodSuggestions(guide: ApprovedFoodGuide, sources: readonly FoodSuggestionSource[] = [],
   edits: readonly FoodSuggestionEdit[] = []): ApprovedFoodGuide {
   const byId = new Map(edits.map(({ id, text }) => [id, text]));
+  const needsTextureReview = hasSwallowingFoodNote(guide);
   const apply = (tips: Tip[], kind: FoodSuggestionSource["kind"]) => tips.map(tip => {
     // A suggestion for a food removed by the eligibility review cannot appear.
     const source = sources.find(source => source.kind === kind && source.text === tip.text);
     const text = source && byId.get(source.id);
     if (text) return { ...tip, text };
-    if (kind === "limit") return tip;
-    // A declined rewrite leaves the vetted food eligible. Use a discussion
-    // prompt without adding a symptom claim, meal plan or serving instruction.
+    if (kind === "limit" || tip.sourceId === pasteurizationSource.id) return tip;
+    // A declined rewrite leaves the vetted food eligible. Keep the guidance
+    // useful without adding a symptom claim, meal plan or serving instruction.
     const group = guide.plateGroups.find(group => group.foods.includes(tip.text));
     const option = group?.id === "vegetables" ? "vegetable" : group?.id ?? "food";
-    return { ...tip, text: `Ask your care team whether ${tip.text.toLowerCase()}, could be a ${option} option for you.` };
+    const food = tip.text.toLowerCase();
+    if (kind === "discussion") return { ...tip, text: `Ask your care team whether ${food}, could be a ${option} option for you.` };
+    const foodPhrase = food.includes(", ") ? `${food},` : food;
+    if (needsTextureReview) return { ...tip, text: `Ask your care team whether ${foodPhrase} fits the texture they advised.` };
+    return { ...tip, text: `Add ${foodPhrase} as a ${option} option if you tolerate it.` };
   });
   return { ...guide, ...(guide.discussionExamples ? { discussionExamples: apply(guide.discussionExamples, "discussion") } : {}),
+    eatMore: hasKidneyFoodNote(guide) ? guide.eatMore : apply(guide.eatMore, "eatMore"),
     limit: apply(guide.limit, "limit") };
 }

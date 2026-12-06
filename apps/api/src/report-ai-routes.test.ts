@@ -1463,6 +1463,38 @@ test("the first approved job gives complete food suggestions when the reviewer a
   ]);
 });
 
+test("the standard food guide publishes reviewed advice and complete fallback sentences in one job", async () => {
+  const calls: string[] = [];
+  const quinoa = "Try cooked quinoa as a grain choice with a meal if you tolerate it.";
+  const f = await setup((step, _system, user) => {
+    calls.push(step);
+    if (step === "reviewer") {
+      expect(user).toContain(quinoa);
+      return { ...acceptedApprovedEdition, foodExclusions: [], approvedFoodSuggestionIds: ["eat-more-cooked_quinoa"] };
+    }
+    expect(user).toContain('"id":"eat-more-cooked_quinoa"');
+    return { ...approvedTestEdition, foodChoiceIds: ["cooked_quinoa", "mashed_zucchini"],
+      foodSuggestionEdits: [{ id: "eat-more-cooked_quinoa", text: quinoa }] };
+  });
+  const submitted = await (await f.call("report-content/jobs", f.request({
+    reportFormat: "approved_niq", facts: { ...f.facts, dietPreferenceId: "vegetarian" },
+  }))).json();
+  await f.jobTick();
+  const job = await (await f.app.request(`/v1/assessments/report-content/jobs/${submitted.runId}`, {
+    headers: { authorization: `Bearer ${f.token}` },
+  })).json();
+  expect(calls).toEqual(["writer", "reviewer"]);
+  expect(job).toMatchObject({ status: "READY", attempts: 1, response: { generationMode: "AGENT" } });
+  const guide = job.response.editorial.foodGuide;
+  expect(guide.plateGroups.map(({ id }: { id: string }) => id)).toEqual(["protein", "starch", "vegetables"]);
+  expect(guide.proteinLadder).toHaveLength(5);
+  expect(guide.discussionExamples).toBeUndefined();
+  const tips = guide.eatMore.map(({ text }: { text: string }) => text);
+  expect(tips).toContain(quinoa);
+  expect(tips).toContain("Add boiled lentils, unsalted, as a protein option if you tolerate it.");
+  expect(tips).not.toContain("Boiled lentils, unsalted");
+});
+
 test("a queued approved job can recover across a compatible prompt-version rollout", async () => {
   let time = new Date("2026-01-02T00:00:00Z");
   const jobs = new MemoryReportContentJobStore(() => time);
@@ -1487,7 +1519,7 @@ test("a queued approved job can recover across a compatible prompt-version rollo
     headers: { authorization: `Bearer ${f.token}` },
   })).json();
   expect(poll).toMatchObject({ status: "READY", attempts: 2, response: { generationMode: "AGENT", runId: run.id } });
-  expect(run.promptVersion).toEndWith("-approved-niq-30");
+  expect(run.promptVersion).toEndWith("-approved-niq-31");
   expect(runs.runs).toHaveLength(1);
 });
 
