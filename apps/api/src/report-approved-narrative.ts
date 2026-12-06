@@ -6,9 +6,8 @@ import { ReportModelError } from "./openrouter-report-client";
 import { isTransientReportModelError } from "./report-agent-worker";
 import { clinicianManagementSources, selectClinicianManagement, maxEditedClinicianRows,
   type ClinicianManagementSummary, type ClinicianSourceRow } from "./report-approved-clinician";
-import { maxFoodGuideSelections, reviewedFoodGuideIds, selectFoodIdsForReview } from "./report-approved-food";
+import { maxFoodGuideSelections, reviewedFoodGuideIds, selectFoodIdsForReview, type FoodChoice } from "./report-approved-food";
 import { countInterpretationWords, MAX_NUTRITION_INTERPRETATION_WORDS, NUTRITION_INTERPRETATION_LANGUAGE } from "./report-language-policy";
-import type { FoodCandidate } from "./report-food-catalog";
 
 const summaryFields = ["overview", "keyFindings", "overallSummary"] as const;
 const editableFields = [...summaryFields, "effectsAdvice"] as const;
@@ -97,7 +96,7 @@ export async function writeApprovedReportNarrative(input: {
   glossary: Array<{ term: string; definition: string }>;
   baseline: ReportNarrative;
   drugClassRows?: readonly ClinicianSourceRow[];
-  foodCandidates?: readonly FoodCandidate[];
+  foodCandidates?: readonly FoodChoice[];
   writerPrompt: string;
   reviewerPrompt: string;
 }): Promise<ReviewedNarrative | null> {

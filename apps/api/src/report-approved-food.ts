@@ -9,6 +9,7 @@ import { hasMatchedKidneyCondition, type ReportEvidence, type ReportContentReque
 
 const groupLabels = { protein: "Protein foods", starch: "Grains and starches", vegetables: "Vegetables" } as const;
 type FoodGroup = keyof typeof groupLabels;
+export type FoodChoice = Pick<FoodCandidate, "id" | "label" | "group">;
 type Source = { id: string; title: string; url?: string };
 type Tip = { text: string; sourceId: string };
 export type ApprovedFoodGuide = {
@@ -26,6 +27,30 @@ const dietSource = { id: "assessment_diet_preference", title: "Recorded diet pre
 const restrictionSource = { id: "assessment_food_restrictions", title: "Recorded food restriction information" };
 const swallowingSource = { id: "assessment_swallowing", title: "Recorded swallowing difficulty" };
 const kidneySource = { id: "assessment_kidney_condition", title: "Recorded kidney condition" };
+const kidneyDietSource = {
+  id: "renal_food_niddk_ckd",
+  title: "NIDDK, Healthy Eating for Adults with Chronic Kidney Disease",
+  url: "https://www.niddk.nih.gov/health-information/kidney-disease/chronic-kidney-disease-ckd/healthy-eating-adults-chronic-kidney-disease",
+};
+const haemodialysisDietSource = {
+  id: "renal_food_niddk_haemodialysis",
+  title: "NIDDK, Eating & Nutrition for Hemodialysis",
+  url: "https://www.niddk.nih.gov/health-information/kidney-disease/kidney-failure/hemodialysis/eating-nutrition",
+};
+const kidneyFoodExampleSource = {
+  id: "renal_food_niddk_potassium_examples",
+  title: "NIDDK, Potassium: Tips for People with Chronic Kidney Disease",
+  url: "https://www.niddk.nih.gov/-/media/Files/Health-Information/Health-Professionals/Kidney-Disease/PotassiumTipsforPeopleCKD_EN.pdf",
+};
+const kidneyCod: FoodCandidate = {
+  id: "renal_fresh_fish", label: "Baked Atlantic cod", group: "protein",
+  portionLabel: "3 oz", servingGrams: 85, proteinGrams: 19.41, naturallySoft: false,
+  exclusions: ["fish"], diets: ["non_vegetarian"],
+  source: {
+    id: "usda_sr28_cod_15016", title: "USDA Standard Reference, Atlantic cod, cooked with dry heat (NDB 15016)",
+    url: "https://www.ars.usda.gov/ARSUserFiles/80400535/Data/SR/SR28/reports/sr28fg15.pdf#page=145",
+  },
+};
 const foodReviewSource = { id: "food_guide_review", title: "Food guide review" };
 const pasteurizationSource = {
   id: "food_safety_fda_raw_milk",
@@ -52,7 +77,8 @@ const displayExclusion = (exclusion: string) => exclusion.replaceAll("_", " ");
 export const maxFoodGuideSelections = 12;
 const maxProteinLadderEntries = 6;
 
-function guideContext(facts: Pick<ReportContentRequest["facts"], "dietPreferenceId" | "foodRestrictions" | "kidneyDiseaseTypeId" | "coMorbidityIds">, evidence: ReportEvidence[]) {
+function guideContext(facts: Pick<ReportContentRequest["facts"], "dietPreferenceId" | "foodRestrictions" |
+  "kidneyDiseaseTypeId" | "dialysisStatusId" | "coMorbidityIds">, evidence: ReportEvidence[]) {
   const restrictions: FoodRestrictions = facts.foodRestrictions ?? { status: "unknown", exclusions: [] };
   const swallowingDifficulty = evidence.some(row => row.id.startsWith("fact:assessment_gastrointestinal_symptoms_")
     && /\b(?:dysphagia|swallowing difficulties|difficulty swallowing)\b/iu.test(row.text));
@@ -60,24 +86,44 @@ function guideContext(facts: Pick<ReportContentRequest["facts"], "dietPreference
     || hasMatchedKidneyCondition(evidence);
   const nausea = evidence.some(row => /^fact:assessment_(?:gastrointestinal|dietary)_symptoms_/u.test(row.id)
     && /\bnausea\b/iu.test(row.text));
-  return { diet: facts.dietPreferenceId, restrictions, swallowingDifficulty, kidney, ...(nausea ? { nausea } : {}) };
+  return { diet: facts.dietPreferenceId, restrictions, swallowingDifficulty, kidney,
+    dialysisStatusId: facts.dialysisStatusId, ...(nausea ? { nausea } : {}) };
 }
 export type FoodGuideContext = ReturnType<typeof guideContext>;
 export { guideContext as approvedFoodGuideContext };
 
-export function approvedFoodCandidates(context: FoodGuideContext) {
-  const { diet, restrictions, swallowingDifficulty, kidney } = context;
-  if (!diet || kidney || restrictions.status === "unresolved") return [];
-  return eligibleFoodCandidates({ diet, restrictions, requiresTextureReview: swallowingDifficulty });
+function kidneyFoodChoices({ diet, dialysisStatusId, restrictions, swallowingDifficulty }: FoodGuideContext): FoodCandidate[] {
+  // These are comparison examples for this dialysis type. The renal dietitian
+  // sets portions and any individual restrictions.
+  if (dialysisStatusId !== "haemodialysis" || !diet || swallowingDifficulty
+    || restrictions.status === "unknown" || restrictions.status === "unresolved") return [];
+  const verifiedFoods = eligibleFoodCandidates({ diet, restrictions });
+  const proteins = verifiedFoods.filter(food => food.id === "stewed_chicken")
+    .map(food => ({ ...food, id: "renal_fresh_chicken" }));
+  if (kidneyCod.diets.includes(diet) && kidneyCod.exclusions.every(exclusion => !restrictions.exclusions.includes(exclusion))) {
+    proteins.push(kidneyCod);
+  }
+  const sides = verifiedFoods.filter(food => food.id === "cooked_rice" || food.id === "boiled_carrots")
+    .map(food => ({ ...food, id: `renal_${food.id}` }));
+  return [...proteins, ...sides];
 }
 
-export function selectFoodIds(raw: unknown, candidates: readonly FoodCandidate[]): string[] {
+export function approvedFoodCandidates(context: FoodGuideContext): FoodChoice[] {
+  const { diet, restrictions, swallowingDifficulty, kidney } = context;
+  if (kidney) return kidneyFoodChoices(context);
+  return diet ? eligibleFoodCandidates({ diet, restrictions, requiresTextureReview: swallowingDifficulty }) : [];
+}
+
+export function selectFoodIds(raw: unknown, candidates: readonly FoodChoice[]): string[] {
   if (!Array.isArray(raw) || raw.length > maxFoodGuideSelections) return [];
   const allowed = new Set(candidates.map(({ id }) => id));
   return [...new Set(raw.filter((id): id is string => typeof id === "string" && allowed.has(id)))];
 }
 
-export function selectFoodIdsForReview(raw: unknown, candidates: readonly FoodCandidate[]): string[] {
+export function selectFoodIdsForReview(raw: unknown, candidates: readonly FoodChoice[]): string[] {
+  // Include the small renal comparison set in the independent review so each
+  // available food group can be displayed unless the reviewer finds a conflict.
+  if (candidates.every(food => food.id.startsWith("renal_"))) return candidates.map(food => food.id);
   const selected = selectFoodIds(raw, candidates);
   const proteins = candidates.filter(food => food.group === "protein").map(food => food.id);
   // Where every eligible protein fits on the ladder, each should reach review.
@@ -115,6 +161,11 @@ export function buildApprovedFoodGuide(context: FoodGuideContext, approvedIds?: 
   };
   if (swallowingDifficulty) careNotes.push(tip(swallowingSource, "Use the food texture confirmed by your care team for the recorded swallowing difficulty."));
   if (kidney) careNotes.push(tip(kidneySource, "Ask your care team to confirm food choices and protein portions for the recorded kidney condition."));
+  if (kidney && restrictions.status !== "unresolved") {
+    const source = context.dialysisStatusId === "haemodialysis" ? haemodialysisDietSource : kidneyDietSource;
+    const swap = diet === "non_vegetarian" ? "processed meats" : "packaged foods";
+    limit.push(tip(source, `Ask about fresh, lower-sodium alternatives to ${swap}.`));
+  }
   if (restrictions.status === "unresolved") {
     careNotes.push(tip(restrictionSource, "Confirm the foods and ingredients to avoid with your care team before using a food guide."));
   }
@@ -137,7 +188,8 @@ export function buildApprovedFoodGuide(context: FoodGuideContext, approvedIds?: 
   }
   if (!diet) careNotes.push(tip(dietSource, "Confirm your diet preference with your care team so they can suggest suitable foods."));
 
-  const candidates = approvedFoodCandidates(context);
+  const candidates = kidney ? kidneyFoodChoices(context)
+    : diet ? eligibleFoodCandidates({ diet, restrictions, requiresTextureReview: swallowingDifficulty }) : [];
   const byFood = new Map(candidates.map(food => [food.id, food]));
   const chosen = approvedIds === undefined ? candidates : selectFoodIds(approvedIds, candidates).map(id => byFood.get(id)!);
   const groups = Object.entries(groupLabels) as [FoodGroup, string][];
@@ -158,9 +210,13 @@ export function buildApprovedFoodGuide(context: FoodGuideContext, approvedIds?: 
       proteinGrams: food.proteinGrams, sourceId: food.source.id };
   });
   const eatMore = plateGroups.flatMap(group => chosen.filter(food => food.group === group.id)
-    .slice(0, group.id === "protein" ? 3 : 2).map(food => food.id === "plain_yogurt"
-      ? tip(pasteurizationSource, "Plain low-fat yogurt made with pasteurized milk, if tolerated.")
-      : tip(food.source, food.label)));
+    .slice(0, group.id === "protein" ? 3 : 2).map(food => {
+      if (kidney) return tip(food.group === "protein" ? haemodialysisDietSource : kidneyFoodExampleSource,
+        `Discuss ${food.label.toLowerCase()} with your renal dietitian.`);
+      return food.id === "plain_yogurt"
+        ? tip(pasteurizationSource, "Plain low-fat yogurt made with pasteurized milk, if tolerated.")
+        : tip(food.source, food.label);
+    }));
   if (diet && approvedIds !== undefined && candidates.length && !hasPlateAndLadderCoverage(chosen, candidates))
     careNotes.push(tip(foodReviewSource, "Ask your care team to complete the food guide for your needs."));
   else if (diet && !chosen.length && !kidney && restrictions.status !== "unresolved")

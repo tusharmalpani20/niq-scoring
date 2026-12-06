@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { approvedFoodGuideContext, buildApprovedFoodGuide, reviewedFoodGuideIds } from "./report-approved-food";
+import { approvedFoodCandidates, approvedFoodGuideContext, buildApprovedFoodGuide, reviewedFoodGuideIds, selectFoodIdsForReview } from "./report-approved-food";
 import { foodExclusions } from "./report-food-catalog";
 
 const dietPreferenceId = "vegetarian" as const;
@@ -62,6 +62,36 @@ test("bounds restriction tips to the Application payload limits", () => {
   } }, []));
   expect(guide.limit.length).toBeLessThanOrEqual(8);
   expect(guide.limit.every(tip => tip.text.length <= 240)).toBe(true);
+});
+
+test("offers discussion examples for recorded haemodialysis and respects diet, restrictions and review", () => {
+  const facts = {
+    dietPreferenceId: "non_vegetarian",
+    kidneyDiseaseTypeId: "ckd",
+    dialysisStatusId: "haemodialysis",
+    foodRestrictions: { status: "none_reported", exclusions: [] },
+  } satisfies Parameters<typeof approvedFoodGuideContext>[0];
+  const context = approvedFoodGuideContext(facts, []);
+  const candidates = approvedFoodCandidates(context);
+  expect(candidates.map(food => food.id)).toEqual(["renal_fresh_chicken", "renal_fresh_fish", "renal_cooked_rice", "renal_boiled_carrots"]);
+  expect(selectFoodIdsForReview(["renal_fresh_fish"], candidates)).toEqual(candidates.map(food => food.id));
+
+  const guide = buildApprovedFoodGuide(context, ["renal_fresh_fish", "renal_cooked_rice", "renal_boiled_carrots", "boiled_egg"]);
+  expect(guide.careNotes?.[0]?.text).toContain("confirm food choices and protein portions");
+  expect(guide.limit[0]?.text).toContain("fresh, lower-sodium alternatives");
+  expect(guide.sources.some(source => source.url?.endsWith("/hemodialysis/eating-nutrition"))).toBe(true);
+  expect(guide.proteinLadder).toMatchObject([{ foodId: "renal_fresh_fish", servingGrams: 85, proteinGrams: 19.41 }]);
+  expect(guide.plateGroups.map(group => group.id)).toEqual(["protein", "starch", "vegetables"]);
+  expect(guide.eatMore).toHaveLength(3);
+  expect(guide.eatMore[0]?.text).toMatch(/discuss baked atlantic cod.*renal dietitian/i);
+
+  const withFishAllergy = approvedFoodGuideContext({ ...facts, foodRestrictions: { status: "recorded", exclusions: ["fish"] } }, []);
+  expect(approvedFoodCandidates(withFishAllergy).map(food => food.id)).not.toContain("renal_fresh_fish");
+  expect(approvedFoodCandidates(approvedFoodGuideContext({ ...facts, dietPreferenceId }, [])).map(food => food.id))
+    .toEqual(["renal_cooked_rice", "renal_boiled_carrots"]);
+  expect(approvedFoodCandidates(approvedFoodGuideContext({ ...facts, dialysisStatusId: undefined }, []))).toEqual([]);
+  expect(approvedFoodCandidates(approvedFoodGuideContext(facts, swallowing))).toEqual([]);
+  expect(approvedFoodCandidates(approvedFoodGuideContext({ ...facts, foodRestrictions: { status: "unresolved", exclusions: [] } }, []))).toEqual([]);
 });
 
 test("keeps selected foods unless the review gives a reason and cites known evidence", () => {
