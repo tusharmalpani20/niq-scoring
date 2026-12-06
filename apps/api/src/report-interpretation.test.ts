@@ -75,6 +75,10 @@ test("the approved interpretation keeps authoritative facts even when a reviewer
     baseline.text.replace(/The patient is newly diagnosed[^.]*\./iu, ""),
     baseline.text.replace(/The patient is newly diagnosed[^.]*\./iu, "The patient is currently receiving cytotoxic chemotherapy."),
     baseline.text + " The patient is currently receiving cytotoxic chemotherapy.",
+    baseline.text + " Cytotoxic chemotherapy is ongoing.",
+    baseline.text + " The patient is on cytotoxic chemotherapy.",
+    baseline.text + " The first infusion was already given.",
+    baseline.text + " Her nutritional assessment shows severe undernutrition.",
     baseline.text + " The patient is well nourished.",
     baseline.text.replace("normal food intake", "reduced food intake"),
     "",
@@ -85,6 +89,24 @@ test("the approved interpretation keeps authoritative facts even when a reviewer
   }
   const supported = baseline.text + " Appetite remains a concern for this assessment.";
   expect((await write(supported))?.keyFindings.text).toBe(supported);
+});
+
+test("the approved interpretation retains the supplied follow-up that references treatment timing", async () => {
+  const input = approvedInterpretationCase("dietary_intake_normal", "treatment_status_under_treatment");
+  const followUp = {
+    id: "interpretation:follow-up:fixture",
+    text: "The dietitian should review food intake and weight each treatment cycle to check for any decline.",
+  };
+  const baseline = input.baseline.keyFindings;
+  const draft = {
+    text: `${baseline.text} Appetite remains a concern. ${followUp.text}`,
+    evidenceIds: [...baseline.evidenceIds, followUp.id],
+  };
+  const report = await writeApprovedReportNarrative({
+    ...input, evidence: [...input.evidence, followUp], glossary: [], writerPrompt: "", reviewerPrompt: "",
+    invoke: async step => step === "reviewer" ? acceptAllInterpretationEdits : approvedEdition(input.baseline, draft),
+  });
+  expect(report?.keyFindings).toEqual(draft);
 });
 
 test("fallback retains palliative status even when a treatment modality is documented", () => {

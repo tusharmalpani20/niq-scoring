@@ -74,6 +74,19 @@ export function requiredInterpretationSentences(evidence: ReportEvidence[]): Rep
     .filter((row): row is ReportEvidence => Boolean(row));
 }
 
+const treatmentModality = /\b(?:chemo(?:therapy)?|radi(?:ation(?: therapy)?|otherapy)|immunotherapy|(?:targeted|hormonal|endocrine) therapy|treatment|regimen)\b/u.source;
+const treatmentStatusClaims = [
+  /\b(?:newly diagnosed|under treatment|post[- ]treatment|palliative care)\b/iu,
+  new RegExp(`\\b(?:receiv\\w+|undergo\\w+|start\\w+|beg[aiu]n\\w*|(?:is|are|was|were|has been|had been)(?: already| currently| still)? (?:on|having|getting)|currently on|continues? on)\\b[^.!?]{0,40}${treatmentModality}`, "iu"),
+  new RegExp(`${treatmentModality}(?: (?:course|regimen))? (?:is|are|was|were|has been|have been|had been|will be)(?: already| currently| still)? (?:ongoing|under ?way|in progress|active|planned|started|begun|completed)\\b`, "iu"),
+  new RegExp(`${treatmentModality} (?:has|had)(?: already| just)? (?:started|begun|ended|finished)\\b`, "iu"),
+  /\b(?:first|initial) (?:dose|infusion) (?:was|has been|had been) (?:already )?(?:given|administered|received)\b/iu,
+];
+const nutritionStatusClaims = [
+  /\b(?:well[- ]nourished|moderately[- ]nourished|malnourished|(?:low|moderate|high) (?:nutrition(?:al)? )?risk)\b/iu,
+  /\b(?:has|is experiencing|shows?|indicates?|reveals?|suggests?) (?:evidence of |signs of )?(?:(?:mild|moderate|severe) )?(?:malnutrition|under[- ]?nutrition)\b|\b(?:is|are|was|were) (?:(?:mildly|moderately|severely) )?under[- ]?nourished\b/iu,
+];
+
 export function agreesWithInterpretationFacts(part: ReportNarrative["keyFindings"], required: ReportEvidence[]): boolean {
   if (!required.length) return true;
   const normalize = (text: string) => text.replaceAll("**", "").replace(/\s+/gu, " ").trim().toLocaleLowerCase();
@@ -86,9 +99,8 @@ export function agreesWithInterpretationFacts(part: ReportNarrative["keyFindings
     if (row.id.startsWith("fact:niq_risk ") && position !== 0) return false;
     previous = position;
   }
-  // The remaining prose can discuss findings and follow-up. Clinical status
-  // statements belong in the source-owned sentences above.
-  const repeatsCategory = /\b(?:well nourished|moderately nourished|malnourished|(?:low|moderate|high) nutritional risk)\b/iu;
-  const repeatsTreatment = /\b(?:newly diagnosed|under treatment|post[- ]treatment|palliative care)\b|\b(?:receiv\w+|undergo\w+|start\w+|beg[aiu]n\w*|currently on)\b[^.!?]{0,40}\b(?:chemotherapy|radi(?:ation|otherapy)|immunotherapy|targeted therapy|hormonal therapy|treatment)\b|\btreatment\s+(?:has|had|is|was)\s+(?:begun|started|underway|planned|completed)\b/iu;
-  return sentences.every(text => authoritative.includes(text) || (!repeatsCategory.test(text) && !repeatsTreatment.test(text)));
+  // Asserted status belongs in the source-owned sentences. References such
+  // as "review weight each treatment cycle" can still describe follow-up.
+  return sentences.every(text => authoritative.includes(text)
+    || (!nutritionStatusClaims.some(claim => claim.test(text)) && !treatmentStatusClaims.some(claim => claim.test(text))));
 }
