@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { applyFoodSuggestionEdits, approvedFoodCandidates, approvedFoodGuideContext, buildApprovedFoodGuide,
+import { approvedFoodCandidates, approvedFoodGuideContext, buildApprovedFoodGuide, finalizeFoodSuggestions,
   foodSuggestionSources, reviewedFoodGuideIds, selectFoodIdsForReview } from "./report-approved-food";
 import { foodExclusions } from "./report-food-catalog";
 
@@ -78,12 +78,15 @@ test("offers reviewed discussion examples for kidney disease with incomplete ass
   const restricted = approvedFoodGuideContext({ ...facts, foodRestrictions: { status: "recorded", exclusions: ["rice"] } }, []);
   expect(approvedFoodCandidates(restricted).map(food => food.id)).toEqual(["stewed_chicken", "mashed_zucchini", "boiled_carrots"]);
   const sources = foodSuggestionSources(guide);
-  const revised = applyFoodSuggestionEdits(buildApprovedFoodGuide(restricted), sources, [
+  const revised = finalizeFoodSuggestions(buildApprovedFoodGuide(restricted), sources, [
     { id: "discussion-1", text: "Ask your dietitian about the rice example." },
     { id: "discussion-2", text: "Ask your dietitian about the carrot example." },
   ]);
   expect(revised.discussionExamples?.map(item => item.text)).not.toContain("Ask your dietitian about the rice example.");
   expect(revised.discussionExamples?.map(item => item.text)).toContain("Ask your dietitian about the carrot example.");
+  expect(revised.discussionExamples?.map(item => item.text)).toContain("Ask your care team whether stewed chicken breast, meat only, could be a protein option for you.");
+  expect(revised.discussionExamples?.every(item => !/\brice\b/i.test(item.text))).toBe(true);
+  expect(finalizeFoodSuggestions(buildApprovedFoodGuide(context, [])).discussionExamples).toBeUndefined();
   expect(foodSuggestionSources(buildApprovedFoodGuide(restricted)).every(source => !source.text.includes("as recorded in your food restrictions"))).toBe(true);
   const unknownAllergiesOnDialysis = approvedFoodGuideContext({ ...facts, dialysisStatusId: "haemodialysis" }, []);
   expect(approvedFoodCandidates(unknownAllergiesOnDialysis)).toEqual(candidates);

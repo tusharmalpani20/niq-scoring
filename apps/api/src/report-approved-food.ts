@@ -257,13 +257,20 @@ export function foodSuggestionSources(guide: ApprovedFoodGuide): FoodSuggestionS
   ];
 }
 
-export function applyFoodSuggestionEdits(guide: ApprovedFoodGuide, sources: readonly FoodSuggestionSource[], edits: readonly FoodSuggestionEdit[] = []) {
+export function finalizeFoodSuggestions(guide: ApprovedFoodGuide, sources: readonly FoodSuggestionSource[] = [],
+  edits: readonly FoodSuggestionEdit[] = []): ApprovedFoodGuide {
   const byId = new Map(edits.map(({ id, text }) => [id, text]));
   const apply = (tips: Tip[], kind: FoodSuggestionSource["kind"]) => tips.map(tip => {
     // A suggestion for a food removed by the eligibility review cannot appear.
     const source = sources.find(source => source.kind === kind && source.text === tip.text);
     const text = source && byId.get(source.id);
-    return text ? { ...tip, text } : tip;
+    if (text) return { ...tip, text };
+    if (kind === "limit") return tip;
+    // A declined rewrite leaves the vetted food eligible. Use a discussion
+    // prompt without adding a symptom claim, meal plan or serving instruction.
+    const group = guide.plateGroups.find(group => group.foods.includes(tip.text));
+    const option = group?.id === "vegetables" ? "vegetable" : group?.id ?? "food";
+    return { ...tip, text: `Ask your care team whether ${tip.text.toLowerCase()}, could be a ${option} option for you.` };
   });
   return { ...guide, ...(guide.discussionExamples ? { discussionExamples: apply(guide.discussionExamples, "discussion") } : {}),
     limit: apply(guide.limit, "limit") };

@@ -15,7 +15,7 @@ import { buildDeterministicReportFallback, ReportFallbackError } from "./report-
 import { manageReportAgents } from "./report-manager";
 import { buildApprovedReportEditorial } from "./report-approved-editorial";
 import { writeApprovedReportNarrative } from "./report-approved-narrative";
-import { applyFoodSuggestionEdits, approvedFoodCandidates, approvedFoodGuideContext, buildApprovedFoodGuide, foodSuggestionSources } from "./report-approved-food";
+import { approvedFoodCandidates, approvedFoodGuideContext, buildApprovedFoodGuide, finalizeFoodSuggestions, foodSuggestionSources } from "./report-approved-food";
 import { relevantReportGlossary } from "./approved-report-sections";
 import { createReportAgentWorkers, isTransientReportModelError, ReportAttemptLost, ReportTraceError } from "./report-agent-worker";
 import { REPORT_AI_ACTIVE_MODEL, ReportModelError, type ReportTextProvider } from "./openrouter-report-client";
@@ -119,7 +119,7 @@ export function installReportAiRoutes(app: Hono, options: {
       if (evidence.length > 500 || JSON.stringify(evidence).length > 80_000) return c.json({ error: "REPORT_CONTEXT_TOO_LARGE" }, 422);
       const baselineVersion = definition.reportAi ? `rule-${rule.id}-r${rule.revision}-schema4-prompt102-manager5` : "baseline-v102-manager5";
       const approvedPromptFamily = `${baselineVersion}-approved-niq-`;
-      const promptVersion = approvedPresentation ? `${approvedPromptFamily}29` : baselineVersion;
+      const promptVersion = approvedPresentation ? `${approvedPromptFamily}30` : baselineVersion;
       const fingerprintFor = (version: string) => ruleChecksum({ endpoint: "report-content", assessmentReference: binding.assessmentReference, resultReference: input.resultReference,
         checksum: binding.checksum, promptVersion: version, facts: input.facts });
       const fingerprint = fingerprintFor(promptVersion);
@@ -162,7 +162,7 @@ export function installReportAiRoutes(app: Hono, options: {
           guidance: withReportProductImages(fallback.guidance, productCatalog), narrative: fallback.narrative,
           ...(approvedPresentation ? { editorial: buildApprovedReportEditorial({ classification, evidence, narrative: fallback.narrative,
             drugClassRows: fallback.guidance.approvedSections?.drugClassRows ?? [],
-            ...(foodContext ? { foodGuide: buildApprovedFoodGuide(foodContext) } : {}) }) } : {}),
+            ...(foodContext ? { foodGuide: finalizeFoodSuggestions(buildApprovedFoodGuide(foodContext)) } : {}) }) } : {}),
           issues: [], omittedNarrativeFields: [] };
         await recordTrace("run_complete", { status: "READY", generationMode: "RULE_FALLBACK", ...foodSelectionTrace() });
         if (!await runStore.finish(runId, attemptId, "READY", response)) throw new ReportAttemptLost();
@@ -203,7 +203,7 @@ export function installReportAiRoutes(app: Hono, options: {
           if (!written) return await fallbackResponse({ code: "EDITORIAL_REVIEW_EXHAUSTED" });
           const { patientPlan, clinicianManagement, foodApprovedIds, foodSuggestionEdits, ...editorialNarrative } = written;
           const foodGuide = foodContext
-            ? applyFoodSuggestionEdits(buildApprovedFoodGuide(foodContext, foodApprovedIds), foodSuggestions, foodSuggestionEdits)
+            ? finalizeFoodSuggestions(buildApprovedFoodGuide(foodContext, foodApprovedIds), foodSuggestions, foodSuggestionEdits)
             : undefined;
           const editorial = buildApprovedReportEditorial({ classification, evidence, narrative: editorialNarrative,
             drugClassRows: baseline.guidance.approvedSections?.drugClassRows ?? [], ...(patientPlan ? { patientPlan } : {}),
