@@ -72,7 +72,7 @@ export function buildApprovedMonitoring(input: {
   const weightFollowUp = [routineReview, morningWeight && `Fluid-retention guidance: ${morningWeight.text}`].filter(Boolean).join(" ");
 
   const measurements: Measurement[] = [];
-  if (eachCycle || morningWeight || weightTrigger) measurements.push({
+  if (currentWeightKg || eachCycle || morningWeight || weightTrigger) measurements.push({
     id: "weight", parameter: "Body weight",
     ...(currentWeightKg ? { baseline: `${currentWeightKg} kg` } : {}),
     ...(weightFollowUp ? { followUp: weightFollowUp } : {}),
@@ -81,7 +81,7 @@ export function buildApprovedMonitoring(input: {
   });
   if (muscleMass) measurements.push({ id: "muscle_mass", parameter: "Muscle mass",
     followUp: muscleMass.text, referenceIds: muscleMass.referenceIds });
-  if (eachCycle || intakeTrigger) measurements.push({ id: "intake", parameter: "Dietary intake",
+  if (dietaryIntake || eachCycle || intakeTrigger) measurements.push({ id: "intake", parameter: "Dietary intake",
     ...(dietaryIntake ? { baseline: dietaryIntake } : {}),
     ...(routineReview ? { followUp: routineReview } : {}), ...(intakeTrigger ? { trigger: intakeTrigger.text } : {}),
     referenceIds: sources(eachCycle, intakeTrigger) });

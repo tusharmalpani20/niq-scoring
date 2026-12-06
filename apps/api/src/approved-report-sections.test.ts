@@ -333,7 +333,23 @@ test("Monitor shows the matched nutrition steps and timing without importing una
   const other = matchedReportPacket(definition, { ...facts, drugClassIds: ["other"], treatmentTypeIds: [] },
     "moderate", date, [], "approved_niq").approvedSections;
   expect(other?.monitoring?.steps ?? []).toEqual([]);
-  expect(other?.monitoring?.measurements ?? []).toEqual([]);
+  expect(other?.monitoring?.measurements).toEqual([
+    { id: "weight", parameter: "Body weight", baseline: "56 kg", referenceIds: [] },
+    { id: "intake", parameter: "Dietary intake", baseline: "Reduced Intake / less than usual", referenceIds: [] },
+  ]);
+});
+
+test("Monitor shows each recorded baseline independently before treatment without a matching follow-up rule", () => {
+  const { definition, facts } = fixture();
+  const newlyDiagnosed = { ...facts, treatmentStatusId: "treatment_status_newly_diagnosed", drugClassIds: [], treatmentTypeIds: [] };
+  const monitoring = (assessmentAnswers: typeof facts.assessmentAnswers) => matchedReportPacket(definition,
+    { ...newlyDiagnosed, assessmentAnswers }, "moderate", date, [], "approved_niq").approvedSections?.monitoring;
+  const weight = { id: "weight", parameter: "Body weight", baseline: "70 kg", referenceIds: [] };
+  const intake = { id: "intake", parameter: "Dietary intake", baseline: "Normal Intake", referenceIds: [] };
+  expect(monitoring({ current_weight_kg: 70, dietary_intake: "dietary_intake_normal" })?.measurements).toEqual([weight, intake]);
+  expect(monitoring({ current_weight_kg: 70 })?.measurements).toEqual([weight]);
+  expect(monitoring({ dietary_intake: "dietary_intake_normal" })?.measurements).toEqual([intake]);
+  expect(monitoring({})).toBeUndefined();
 });
 
 test("the approved EON phase map uses the selected cart and enabled treatment plans for its nutritional status", () => {
