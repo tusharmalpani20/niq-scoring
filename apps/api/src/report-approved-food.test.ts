@@ -63,32 +63,43 @@ test("offers reviewed discussion examples for kidney disease with incomplete ass
   } satisfies Parameters<typeof approvedFoodGuideContext>[0];
   const context = approvedFoodGuideContext(facts, []);
   const candidates = approvedFoodCandidates(context);
-  expect(candidates.map(food => food.id)).toEqual(["stewed_chicken", "cooked_rice", "mashed_zucchini", "boiled_carrots"]);
-  const selected = selectFoodIdsForReview(["cooked_rice", "boiled_carrots", "unlisted"], candidates);
-  expect(selected).toEqual(["stewed_chicken", "cooked_rice", "boiled_carrots"]);
+  expect(candidates.map(food => food.id)).toEqual([
+    "renal_fresh_chicken", "renal_fresh_fish", "renal_soft_tofu",
+    "renal_cooked_rice", "renal_mashed_zucchini", "renal_boiled_carrots",
+  ]);
+  const selected = selectFoodIdsForReview(["renal_cooked_rice", "unlisted"], candidates);
+  expect(selected).toEqual(candidates.map(food => food.id));
   const guide = buildApprovedFoodGuide(context, selected);
   expect(guide.discussionExamples?.map(item => item.text)).toEqual([
-    "Would stewed chicken breast (meat only) fit my protein plan?",
-    "Could cooked white rice (unsalted) work as a plain side?",
-    "What about boiled carrots (unsalted) as another vegetable option?",
+    "Stewed chicken breast, meat only",
+    "Baked Atlantic cod",
+    "Soft tofu, calcium sulfate and nigari",
+    "Cooked white rice, unsalted",
+    "Boiled and mashed zucchini, unsalted",
+    "Boiled carrots, unsalted",
   ]);
   expect(guide.discussionExamples?.every(item => guide.sources.some(source => source.id === item.sourceId && source.url))).toBe(true);
   expect(guide.allergyStatus).toBe("unknown");
   expect(guide.careNotes?.[0]?.text).toContain("confirm food choices and protein portions");
   expect(guide.limit[0]?.text).toContain("lower-sodium alternatives");
   expect(guide.plateGroups.map(group => group.id)).toEqual(["protein", "starch", "vegetables"]);
-  expect(guide.proteinLadder).toMatchObject([{ foodId: "stewed_chicken", servingGrams: 95, proteinGrams: 27.5 }]);
+  expect(guide.proteinLadder).toMatchObject([
+    { foodId: "renal_fresh_chicken", servingGrams: 95, proteinGrams: 27.5 },
+    { foodId: "renal_fresh_fish", servingGrams: 85, proteinGrams: 19.41 },
+    { foodId: "renal_soft_tofu", servingGrams: 90, proteinGrams: 6.5 },
+  ]);
   expect(guide.eatMore).toEqual([]);
   expect(buildApprovedFoodGuide(context, []).discussionExamples).toBeUndefined();
 
-  const restricted = approvedFoodGuideContext({ ...facts, foodRestrictions: { status: "recorded", exclusions: ["rice"] } }, []);
-  expect(approvedFoodCandidates(restricted).map(food => food.id)).toEqual(["stewed_chicken", "mashed_zucchini", "boiled_carrots"]);
+  const restricted = approvedFoodGuideContext({ ...facts, foodRestrictions: { status: "recorded", exclusions: ["rice", "fish", "soy"] } }, []);
   expect(foodSuggestionSources(guide).map(item => item.kind)).toEqual(["limit"]);
   const restrictedGuide = buildApprovedFoodGuide(restricted);
   expect(finalizeFoodSuggestions(restrictedGuide).discussionExamples?.map(item => item.text)).toEqual([
-    "Would stewed chicken breast (meat only) fit my protein plan?",
-    "How might boiled and mashed zucchini (unsalted) fit into a meal?",
-    "What about boiled carrots (unsalted) as another vegetable option?",
+    "Stewed chicken breast, meat only",
+    "Hard-boiled egg",
+    "Boiled lentils, unsalted",
+    "Boiled and mashed zucchini, unsalted",
+    "Boiled carrots, unsalted",
   ]);
   expect(finalizeFoodSuggestions(buildApprovedFoodGuide(context, [])).discussionExamples).toBeUndefined();
   expect(foodSuggestionSources(buildApprovedFoodGuide(restricted)).every(source => !source.text.includes("as recorded in your food restrictions"))).toBe(true);
@@ -116,7 +127,9 @@ test("offers discussion examples for recorded haemodialysis and respects diet, r
   } satisfies Parameters<typeof approvedFoodGuideContext>[0];
   const context = approvedFoodGuideContext(facts, []);
   const candidates = approvedFoodCandidates(context);
-  expect(candidates.map(food => food.id)).toEqual(["renal_fresh_chicken", "renal_fresh_fish", "renal_cooked_rice", "renal_boiled_carrots"]);
+  expect(candidates.map(food => food.id)).toEqual([
+    "renal_fresh_chicken", "renal_fresh_fish", "renal_soft_tofu", "renal_cooked_rice", "renal_mashed_zucchini", "renal_boiled_carrots",
+  ]);
   expect(selectFoodIdsForReview(["renal_fresh_fish"], candidates)).toEqual(candidates.map(food => food.id));
 
   const guide = buildApprovedFoodGuide(context, ["renal_fresh_fish", "renal_cooked_rice", "renal_boiled_carrots", "boiled_egg"]);
@@ -126,14 +139,15 @@ test("offers discussion examples for recorded haemodialysis and respects diet, r
   expect(guide.proteinLadder).toMatchObject([{ foodId: "renal_fresh_fish", servingGrams: 85, proteinGrams: 19.41 }]);
   expect(guide.plateGroups.map(group => group.id)).toEqual(["protein", "starch", "vegetables"]);
   expect(guide.eatMore).toHaveLength(3);
-  expect(guide.eatMore[0]?.text).toMatch(/discuss baked atlantic cod.*renal dietitian/i);
+  expect(guide.eatMore[0]?.text).toBe("Baked Atlantic cod");
 
   const withFishAllergy = approvedFoodGuideContext({ ...facts, foodRestrictions: { status: "recorded", exclusions: ["fish"] } }, []);
   expect(approvedFoodCandidates(withFishAllergy).map(food => food.id)).not.toContain("renal_fresh_fish");
-  expect(approvedFoodCandidates(approvedFoodGuideContext({ ...facts, dietPreferenceId }, [])).map(food => food.id))
-    .toEqual(["renal_cooked_rice", "renal_boiled_carrots"]);
+  const vegetarian = buildApprovedFoodGuide(approvedFoodGuideContext({ ...facts, dietPreferenceId }, []));
+  expect(vegetarian.proteinLadder.map(food => food.label)).toEqual(["Boiled lentils, unsalted", "Soft tofu, calcium sulfate and nigari"]);
+  expect(vegetarian.plateGroups.map(group => group.id)).toEqual(["protein", "starch", "vegetables"]);
   expect(approvedFoodCandidates(approvedFoodGuideContext({ ...facts, dialysisStatusId: undefined }, [])).map(food => food.id))
-    .toEqual(["stewed_chicken", "cooked_rice", "mashed_zucchini", "boiled_carrots"]);
+    .toEqual(candidates.map(food => food.id));
   expect(approvedFoodCandidates(approvedFoodGuideContext(facts, swallowing))).toEqual([]);
   expect(approvedFoodCandidates(approvedFoodGuideContext({ ...facts, foodRestrictions: { status: "unresolved", exclusions: [] } }, []))).toEqual([]);
 });
