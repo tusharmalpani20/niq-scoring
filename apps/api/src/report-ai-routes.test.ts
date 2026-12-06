@@ -1433,13 +1433,14 @@ test("a controlled worker restart releases the same job without losing completed
   expect(f.runs.runs).toHaveLength(1);
 });
 
-test("the first approved job gives complete food suggestions when the reviewer accepts none of the rewrites", async () => {
+test("the first approved job presents varied kidney questions using the reviewed food choices", async () => {
   const calls: string[] = [];
-  const f = await setup(step => {
+  const f = await setup((step, _system, user) => {
     calls.push(step);
+    expect(user).not.toContain('"kind":"discussion"');
     if (step === "reviewer") return { ...acceptedApprovedEdition, foodExclusions: [], approvedFoodSuggestionIds: [] };
     return {
-      ...approvedTestEdition, foodChoiceIds: ["cooked_rice", "boiled_carrots"],
+      ...approvedTestEdition, foodChoiceIds: ["cooked_rice", "mashed_zucchini", "boiled_carrots"],
       foodSuggestionEdits: [{ id: "discussion-1", text: "Ask your dietitian whether cooked white rice, unsalted, might suit you." }],
     };
   });
@@ -1457,10 +1458,13 @@ test("the first approved job gives complete food suggestions when the reviewer a
   expect(guide.plateGroups.map(({ id }: { id: string }) => id)).toEqual(["protein", "starch", "vegetables"]);
   expect(guide.proteinLadder).toHaveLength(1);
   expect(guide.discussionExamples.map(({ text }: { text: string }) => text)).toEqual([
-    "Ask your care team whether stewed chicken breast, meat only, could be a protein option for you.",
-    "Ask your care team whether cooked white rice, unsalted, could be a starch option for you.",
-    "Ask your care team whether boiled carrots, unsalted, could be a vegetable option for you.",
+    "Would stewed chicken breast (meat only) fit my protein plan?",
+    "Could cooked white rice (unsalted) work as a plain side?",
+    "How might boiled and mashed zucchini (unsalted) fit into a meal?",
+    "What about boiled carrots (unsalted) as another vegetable option?",
   ]);
+  expect(guide.careNotes.map(({ text }: { text: string }) => text))
+    .toContain("Ask your care team to confirm food choices and protein portions for the recorded kidney condition.");
 });
 
 test("the standard food guide publishes reviewed advice and complete fallback sentences in one job", async () => {
@@ -1519,7 +1523,7 @@ test("a queued approved job can recover across a compatible prompt-version rollo
     headers: { authorization: `Bearer ${f.token}` },
   })).json();
   expect(poll).toMatchObject({ status: "READY", attempts: 2, response: { generationMode: "AGENT", runId: run.id } });
-  expect(run.promptVersion).toEndWith("-approved-niq-31");
+  expect(run.promptVersion).toEndWith("-approved-niq-32");
   expect(runs.runs).toHaveLength(1);
 });
 

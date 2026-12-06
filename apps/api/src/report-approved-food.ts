@@ -13,7 +13,7 @@ export type FoodChoice = Pick<FoodCandidate, "id" | "label" | "group">;
 type Source = { id: string; title: string; url?: string };
 type Tip = { text: string; sourceId: string };
 export type FoodSuggestionEdit = { id: string; text: string };
-export type FoodSuggestionSource = FoodSuggestionEdit & { kind: "discussion" | "eatMore" | "limit"; requiresTextureReview?: true };
+export type FoodSuggestionSource = FoodSuggestionEdit & { kind: "eatMore" | "limit"; requiresTextureReview?: true };
 export type ApprovedFoodGuide = {
   plateGroups: { id: FoodGroup; label: string; foods: string[] }[];
   proteinLadder: { foodId: string; label: string; servingGrams: number; servingLabel?: string; proteinGrams: number; sourceId: string }[];
@@ -111,14 +111,19 @@ function kidneyFoodChoices({ diet, dialysisStatusId, restrictions, swallowingDif
   return [...proteins, ...sides];
 }
 
-const kidneyDiscussionFoodIds = new Set(["stewed_chicken", "cooked_rice", "mashed_zucchini", "boiled_carrots"]);
+const kidneyDiscussionQuestions = new Map<string, (food: string) => string>([
+  ["stewed_chicken", food => `Would ${food} fit my protein plan?`],
+  ["cooked_rice", food => `Could ${food} work as a plain side?`],
+  ["mashed_zucchini", food => `How might ${food} fit into a meal?`],
+  ["boiled_carrots", food => `What about ${food} as another vegetable option?`],
+]);
 
 function kidneyFoodGuide(context: FoodGuideContext) {
   const { diet, dialysisStatusId, restrictions, swallowingDifficulty } = context;
   const discussionOnly = dialysisStatusId !== "haemodialysis" || restrictions.status === "unknown";
   if (!discussionOnly) return { candidates: kidneyFoodChoices(context), discussionOnly };
   const candidates = diet && !swallowingDifficulty && restrictions.status !== "unresolved"
-    ? eligibleFoodCandidates({ diet, restrictions }).filter(food => kidneyDiscussionFoodIds.has(food.id))
+    ? eligibleFoodCandidates({ diet, restrictions }).filter(food => kidneyDiscussionQuestions.has(food.id))
     : [];
   return { candidates, discussionOnly };
 }
@@ -208,10 +213,14 @@ export function buildApprovedFoodGuide(context: FoodGuideContext, approvedIds?: 
     ?? (diet ? eligibleFoodCandidates({ diet, restrictions, requiresTextureReview: swallowingDifficulty }) : []);
   const byFood = new Map(candidates.map(food => [food.id, food]));
   const chosen = approvedIds === undefined ? candidates : selectFoodIds(approvedIds, candidates).map(id => byFood.get(id)!);
-  // These examples describe foods and their composition. The report leaves
-  // the individual's protein choices and portions to the renal care team.
-  const discussionExamples = kidneyGuide?.discussionOnly ? chosen.map(food =>
-    tip(food.group === "protein" ? kidneyDietSource : kidneyFoodExampleSource, food.label)) : [];
+  // Only eligible, reviewed foods reach these questions. The shared kidney
+  // note asks the care team to confirm food choices and portions.
+  const discussionExamples = kidneyGuide?.discussionOnly ? chosen.flatMap(food => {
+    const question = kidneyDiscussionQuestions.get(food.id);
+    if (!question) return [];
+    const label = food.label.toLowerCase().replace(/, (.+)$/, " ($1)");
+    return [tip(food.group === "protein" ? kidneyDietSource : kidneyFoodExampleSource, question(label))];
+  }) : [];
   const groups = Object.entries(groupLabels) as [FoodGroup, string][];
   const plateGroups = groups.flatMap(([id, label]) => {
     const members = chosen.filter(food => food.group === id).slice(0, 3);
@@ -259,12 +268,9 @@ export function foodSuggestionSources(guide: ApprovedFoodGuide, candidates: read
       .map(food => ({ id: `eat-more-${food.id}`, kind: "eatMore", text: food.label,
         ...(needsTextureReview ? { requiresTextureReview: true as const } : {}) }));
   }
-  return [
-    ...guide.discussionExamples.map(({ text }, index) => ({ id: `discussion-${index}`, kind: "discussion" as const, text })),
-    // Fixed allergy, diet, and swallowing instructions bypass model editing.
-    ...guide.limit.flatMap(({ sourceId, text }, index) => [kidneyDietSource.id, haemodialysisDietSource.id, nauseaSource.id].includes(sourceId)
-      ? [{ id: `limit-${index}`, kind: "limit" as const, text }] : []),
-  ];
+  // Fixed discussion questions, allergy, diet, and swallowing instructions bypass model editing.
+  return guide.limit.flatMap(({ sourceId, text }, index) => [kidneyDietSource.id, haemodialysisDietSource.id, nauseaSource.id].includes(sourceId)
+    ? [{ id: `limit-${index}`, kind: "limit" as const, text }] : []);
 }
 
 export function finalizeFoodSuggestions(guide: ApprovedFoodGuide, sources: readonly FoodSuggestionSource[] = [],
@@ -282,12 +288,11 @@ export function finalizeFoodSuggestions(guide: ApprovedFoodGuide, sources: reado
     const group = guide.plateGroups.find(group => group.foods.includes(tip.text));
     const option = group?.id === "vegetables" ? "vegetable" : group?.id ?? "food";
     const food = tip.text.toLowerCase();
-    if (kind === "discussion") return { ...tip, text: `Ask your care team whether ${food}, could be a ${option} option for you.` };
     const foodPhrase = food.includes(", ") ? `${food},` : food;
     if (needsTextureReview) return { ...tip, text: `Ask your care team whether ${foodPhrase} fits the texture they advised.` };
     return { ...tip, text: `Add ${foodPhrase} as a ${option} option if you tolerate it.` };
   });
-  return { ...guide, ...(guide.discussionExamples ? { discussionExamples: apply(guide.discussionExamples, "discussion") } : {}),
+  return { ...guide,
     eatMore: hasKidneyFoodNote(guide) ? guide.eatMore : apply(guide.eatMore, "eatMore"),
     limit: apply(guide.limit, "limit") };
 }

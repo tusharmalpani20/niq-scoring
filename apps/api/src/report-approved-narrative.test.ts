@@ -80,11 +80,11 @@ test("a missing field verdict cannot approve an unreviewed passage", async () =>
 
 test("publishes only independently reviewed food suggestions tied to supplied options", async () => {
   const foodSuggestions = [
-    { id: "discussion-0", kind: "discussion", text: "Cooked white rice, unsalted" },
-    { id: "discussion-1", kind: "discussion", text: "Boiled carrots, unsalted" },
+    { id: "eat-more-rice", kind: "eatMore", text: "Cooked white rice, unsalted" },
+    { id: "eat-more-carrots", kind: "eatMore", text: "Boiled carrots, unsalted" },
     { id: "limit-0", kind: "limit", text: "Limit fried or greasy foods if they make you feel sick." },
   ] as const;
-  const rice = { id: "discussion-0", text: "If nausea makes eating hard, ask your dietitian whether cooked white rice, unsalted, might suit you." };
+  const rice = { id: "eat-more-rice", text: "Try cooked white rice, unsalted, as a side if you tolerate it." };
   const fried = { id: "limit-0", text: "If greasy meals make you feel sick, limit fried and greasy foods." };
   const result = await writeApprovedReportNarrative({ ...input, foodSuggestions, invoke: async (step, _system, user) => {
     if (step === "reviewer") {
@@ -92,10 +92,10 @@ test("publishes only independently reviewed food suggestions tied to supplied op
       expect(user).toContain(fried.text);
       expect(user).not.toContain("100 g");
       expect(user).not.toContain("Unlisted recipe.");
-      return { ...acceptedReview, approvedFoodSuggestionIds: ["discussion-0", "discussion-1", "invented"] };
+      return { ...acceptedReview, approvedFoodSuggestionIds: ["eat-more-rice", "eat-more-carrots", "invented"] };
     }
     return { ...supported, foodSuggestionEdits: [rice, fried,
-      { id: "discussion-1", text: "Ask your dietitian whether 100 g of boiled carrots, unsalted, would suit you." },
+      { id: "eat-more-carrots", text: "Try 100 g of boiled carrots, unsalted, as a side." },
       { id: "invented", text: "Unlisted recipe." }] };
   } });
   expect(result?.foodSuggestionEdits).toEqual([rice]);

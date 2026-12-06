@@ -130,7 +130,7 @@ export async function writeApprovedReportNarrative(input: {
       } } } },
   } : editionWithFood;
   const writeSuggestions = foodSuggestions.length
-    ? "\nWrite one practical patient-facing sentence for each item in Context.foodSuggestions, using its exact ID and complete food label where given. For an eatMore item, say how the food could fit into a meal for the recorded diet, such as a protein, grain or vegetable option if tolerated. Use natural action wording. When swallowing difficulty is recorded, ask the care team whether the food fits the advised texture. For a discussion item, ask the care team or dietitian whether the food might fit. Where relevant, connect it to a recorded eating difficulty without promising a benefit. For a limit item, keep the original action and qualifiers. Do not add foods, serving amounts, frequencies, preparation methods, restrictions or assumed allergies."
+    ? "\nWrite one practical patient-facing sentence for each item in Context.foodSuggestions, using its exact ID and complete food label where given. For an eatMore item, say how the food could fit into a meal for the recorded diet, such as a protein, grain or vegetable option if tolerated. Use natural action wording. When swallowing difficulty is recorded, ask the care team whether the food fits the advised texture. Where relevant, connect it to a recorded eating difficulty without promising a benefit. For a limit item, keep the original action and qualifiers. Do not add foods, serving amounts, frequencies, preparation methods, restrictions or assumed allergies."
     : "";
   const writerFoodInstruction = selectFood
     ? "\nFor foodChoiceIds select existing candidate IDs only for Foods to focus on. Choose at least one option in each available food group. Include all eligible proteins when there are six or fewer. Otherwise choose at least three and prefer a useful variety for the documented diet. With incomplete kidney or allergy details, the supplied choices can be examples to discuss with the care team. Keep that uncertainty. Consider the documented diet, symptoms and restrictions when choosing. Supply no new food, quantity, restriction, meal schedule or advice about swallowing texture."
@@ -181,8 +181,7 @@ patientPlan is a selective one-page patient handout. Use up to five distinct eve
         if (!source || edit.text === source.text || /[\d;\r\n]/u.test(edit.text)) continue;
         if (source.kind !== "limit") {
           if (!edit.text.toLowerCase().includes(source.text.toLowerCase())) continue;
-          const discussWithTeam = source.kind === "discussion" || source.requiresTextureReview;
-          const hasAction = discussWithTeam
+          const hasAction = source.requiresTextureReview
             ? /\b(?:ask|check|discuss|talk)\b/iu.test(edit.text) && /\b(?:dietitian|care team)\b/iu.test(edit.text)
             : /\b(?:add|ask|check|choose|consider|discuss|include|serve|try|use)\b/iu.test(edit.text);
           if (!hasAction) continue;

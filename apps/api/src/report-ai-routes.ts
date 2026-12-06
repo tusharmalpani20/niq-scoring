@@ -119,7 +119,7 @@ export function installReportAiRoutes(app: Hono, options: {
       if (evidence.length > 500 || JSON.stringify(evidence).length > 80_000) return c.json({ error: "REPORT_CONTEXT_TOO_LARGE" }, 422);
       const baselineVersion = definition.reportAi ? `rule-${rule.id}-r${rule.revision}-schema4-prompt102-manager5` : "baseline-v102-manager5";
       const approvedPromptFamily = `${baselineVersion}-approved-niq-`;
-      const promptVersion = approvedPresentation ? `${approvedPromptFamily}31` : baselineVersion;
+      const promptVersion = approvedPresentation ? `${approvedPromptFamily}32` : baselineVersion;
       const fingerprintFor = (version: string) => ruleChecksum({ endpoint: "report-content", assessmentReference: binding.assessmentReference, resultReference: input.resultReference,
         checksum: binding.checksum, promptVersion: version, facts: input.facts });
       const fingerprint = fingerprintFor(promptVersion);

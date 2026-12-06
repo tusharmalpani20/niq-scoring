@@ -67,7 +67,11 @@ test("offers reviewed discussion examples for kidney disease with incomplete ass
   const selected = selectFoodIdsForReview(["cooked_rice", "boiled_carrots", "unlisted"], candidates);
   expect(selected).toEqual(["stewed_chicken", "cooked_rice", "boiled_carrots"]);
   const guide = buildApprovedFoodGuide(context, selected);
-  expect(guide.discussionExamples?.map(item => item.text)).toEqual(["Stewed chicken breast, meat only", "Cooked white rice, unsalted", "Boiled carrots, unsalted"]);
+  expect(guide.discussionExamples?.map(item => item.text)).toEqual([
+    "Would stewed chicken breast (meat only) fit my protein plan?",
+    "Could cooked white rice (unsalted) work as a plain side?",
+    "What about boiled carrots (unsalted) as another vegetable option?",
+  ]);
   expect(guide.discussionExamples?.every(item => guide.sources.some(source => source.id === item.sourceId && source.url))).toBe(true);
   expect(guide.allergyStatus).toBe("unknown");
   expect(guide.careNotes?.[0]?.text).toContain("confirm food choices and protein portions");
@@ -79,15 +83,13 @@ test("offers reviewed discussion examples for kidney disease with incomplete ass
 
   const restricted = approvedFoodGuideContext({ ...facts, foodRestrictions: { status: "recorded", exclusions: ["rice"] } }, []);
   expect(approvedFoodCandidates(restricted).map(food => food.id)).toEqual(["stewed_chicken", "mashed_zucchini", "boiled_carrots"]);
-  const sources = foodSuggestionSources(guide);
-  const revised = finalizeFoodSuggestions(buildApprovedFoodGuide(restricted), sources, [
-    { id: "discussion-1", text: "Ask your dietitian about the rice example." },
-    { id: "discussion-2", text: "Ask your dietitian about the carrot example." },
+  expect(foodSuggestionSources(guide).map(item => item.kind)).toEqual(["limit"]);
+  const restrictedGuide = buildApprovedFoodGuide(restricted);
+  expect(finalizeFoodSuggestions(restrictedGuide).discussionExamples?.map(item => item.text)).toEqual([
+    "Would stewed chicken breast (meat only) fit my protein plan?",
+    "How might boiled and mashed zucchini (unsalted) fit into a meal?",
+    "What about boiled carrots (unsalted) as another vegetable option?",
   ]);
-  expect(revised.discussionExamples?.map(item => item.text)).not.toContain("Ask your dietitian about the rice example.");
-  expect(revised.discussionExamples?.map(item => item.text)).toContain("Ask your dietitian about the carrot example.");
-  expect(revised.discussionExamples?.map(item => item.text)).toContain("Ask your care team whether stewed chicken breast, meat only, could be a protein option for you.");
-  expect(revised.discussionExamples?.every(item => !/\brice\b/i.test(item.text))).toBe(true);
   expect(finalizeFoodSuggestions(buildApprovedFoodGuide(context, [])).discussionExamples).toBeUndefined();
   expect(foodSuggestionSources(buildApprovedFoodGuide(restricted)).every(source => !source.text.includes("as recorded in your food restrictions"))).toBe(true);
   const unknownAllergiesOnDialysis = approvedFoodGuideContext({ ...facts, dialysisStatusId: "haemodialysis" }, []);
