@@ -239,10 +239,18 @@ export function matchedReportPacket(definition: FinalAssessmentDefinition, facts
   // mandatory treatment-effect rule.
   const report = resolveReportGuidance(definition, { riskCategoryId, treatmentTypeIds: facts.treatmentTypeIds,
     drugClassIds: facts.drugClassIds, coMorbidityIds: facts.coMorbidityIds ?? [], confirmedToxicityIds: [] });
-  const care = resolveCarePlanGuidance(definition, { riskCategoryId, treatmentTypeIds: facts.treatmentTypeIds, drugClassIds: facts.drugClassIds, coMorbidityIds: facts.coMorbidityIds ?? [], cancerTypeId: facts.cancerTypeId ?? null, dietPreferenceId: facts.dietPreferenceId ?? null, treatmentStatusId: facts.treatmentStatusId ?? null, surgicalStatusId: facts.surgicalStatusId ?? null, surgeryDate: facts.surgeryDate ?? null, plannedSurgeryDate: facts.plannedSurgeryDate ?? null, plannedTreatmentStartDate: facts.plannedTreatmentStartDate ?? null, productStageChoice: facts.productStageChoice ?? null, asOfDate });
+  const carePlanFacts = {
+    riskCategoryId, treatmentTypeIds: facts.treatmentTypeIds, drugClassIds: facts.drugClassIds,
+    coMorbidityIds: facts.coMorbidityIds ?? [], cancerTypeId: facts.cancerTypeId ?? null,
+    dietPreferenceId: facts.dietPreferenceId ?? null, treatmentStatusId: facts.treatmentStatusId ?? null,
+    surgicalStatusId: facts.surgicalStatusId ?? null, surgeryDate: facts.surgeryDate ?? null,
+    plannedSurgeryDate: facts.plannedSurgeryDate ?? null, plannedTreatmentStartDate: facts.plannedTreatmentStartDate ?? null,
+    productStageChoice: facts.productStageChoice ?? null, asOfDate,
+  };
+  const care = resolveCarePlanGuidance(definition, carePlanFacts);
   const useWorkbook = Boolean(definition.reportGuidance?.toxicityWorkbook?.rules.length);
   const sections = useWorkbook || reportFormat === "approved_niq"
-    ? buildApprovedReportSections(definition, facts, riskCategoryId, care.nutritionalStatus,
+    ? buildApprovedReportSections(definition, facts, carePlanFacts, care.nutritionalStatus,
       reportFormat === "approved_niq" ? care.products : undefined) : undefined;
   const approvedSections = reportFormat === "approved_niq" ? sections : undefined;
   const possibleToxicities = useWorkbook ? (sections?.drugClassRows ?? []).map(row => ({

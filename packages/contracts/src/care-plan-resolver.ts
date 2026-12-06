@@ -121,8 +121,9 @@ function actionTargets(action: ProductExceptionAction): string[] {
       : [productIdentityName(action.productName)];
 }
 
-/** Assemble guidance from the pinned rule version using explicit, confirmed facts. */
-export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, facts: CarePlanFacts): MatchedCarePlan {
+/** Resolve the current care plan, or evaluate another treatment phase for the report map. */
+export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, facts: CarePlanFacts,
+  previewTreatmentPhase?: Exclude<ProductPlan["stage"], "surgical">): MatchedCarePlan {
   const empty: MatchedCarePlan = { nutritionalStatus: null, treatmentGuidance: [], coMorbidities: [], products: { status: "none", plans: [], notes: [] } };
   const config = definition.carePlanGuidance;
   // The client approved Other as exclusive: only generic nutrition guidance may be used.
@@ -162,8 +163,10 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
     : Math.min(surgicalDays, recentSurgeryRule.match?.withinDays ?? config.products.surgicalEligibilityDays ?? surgicalDays);
   const relativePreConditioning = config.preConditioningStartPolicy === "relative_guidance";
   const untilTreatment = facts.asOfDate && facts.plannedTreatmentStartDate ? daysBetween(facts.asOfDate, facts.plannedTreatmentStartDate) : null;
-  const applicableTreatmentStage = treatmentStage === "pre_conditioning" && !relativePreConditioning && (untilTreatment === null || preTreatmentDays === null || untilTreatment < 0 || untilTreatment > preTreatmentDays)
+  const currentTreatmentStage = treatmentStage === "pre_conditioning" && !relativePreConditioning && (untilTreatment === null || preTreatmentDays === null || untilTreatment < 0 || untilTreatment > preTreatmentDays)
     ? null : treatmentStage === "during_treatment" && !facts.treatmentTypeIds.length ? null : treatmentStage;
+  // The map can preview an inactive phase using the same patient facts and exception rules.
+  const applicableTreatmentStage = previewTreatmentPhase ?? currentTreatmentStage;
   const sinceSurgery = facts.asOfDate && facts.surgeryDate ? daysBetween(facts.surgeryDate, facts.asOfDate) : null;
   const untilSurgery = facts.asOfDate && facts.plannedSurgeryDate ? daysBetween(facts.asOfDate, facts.plannedSurgeryDate) : null;
   const recentSurgery = facts.surgicalStatusId === "cancer_surgical_status_done" && sinceSurgery !== null && surgeryWindow !== null && sinceSurgery >= 0 && sinceSurgery <= surgeryWindow;
@@ -179,7 +182,8 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
     return days !== null && days >= 0 && days <= match.withinDays;
   };
 
-  const stages = [applicableTreatmentStage, recentSurgery ? "surgical" : null].filter((stage): stage is ProductPlan["stage"] => Boolean(stage));
+  const stages = [applicableTreatmentStage, !previewTreatmentPhase && recentSurgery ? "surgical" : null]
+    .filter((stage): stage is ProductPlan["stage"] => Boolean(stage));
   const candidates = config.products.plans.filter(row => row.enabled && row.nutritionalStatus === nutritionalStatus && stages.includes(row.stage));
   const selectedStage = facts.productStageChoice === "surgical" ? "surgical" : facts.productStageChoice === "treatment_stage" ? applicableTreatmentStage : null;
   const chosenCandidates = candidates.length > 1 && config.surgicalOverlapPolicy === "surgical_priority"
@@ -202,7 +206,7 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
   if (surgeryWindow !== null && facts.surgicalStatusId === "cancer_surgical_status_done" && !facts.surgeryDate) {
     return { ...base, products: { status: "facts_required", plans: [], notes: visibleNotes, reason: "Surgery date is needed to check the Surgical plan window." } };
   }
-  if (treatmentStage === "pre_conditioning" && !relativePreConditioning && !facts.plannedTreatmentStartDate && !recentSurgery) {
+  if (!previewTreatmentPhase && treatmentStage === "pre_conditioning" && !relativePreConditioning && !facts.plannedTreatmentStartDate && !recentSurgery) {
     return { ...base, products: { status: "facts_required", plans: [], notes: visibleNotes, reason: "Planned treatment start date is needed to check the pre-treatment product window." } };
   }
   if (!candidates.length) return { ...base, products: { status: "none", plans: [], notes: visibleNotes } };
@@ -309,5 +313,6 @@ export function resolveCarePlanGuidance(definition: FinalAssessmentDefinition, f
     }
   }
   const finalPlan = adjusted ? { ...selected, ...productPlanSnapshot(items) } : selected;
-  return { ...base, products: { status: "selected", plans: [reportPlan(finalPlan, facts, relativePreConditioning)], notes: visibleNotes } };
+  const displayPlan = previewTreatmentPhase ? finalPlan : reportPlan(finalPlan, facts, relativePreConditioning);
+  return { ...base, products: { status: "selected", plans: [displayPlan], notes: visibleNotes } };
 }

@@ -1,5 +1,5 @@
 import { evaluateGlimBmi, type NutritionalStatus } from "@niq-scoring/contracts/care-plan-guidance";
-import type { MatchedCarePlan } from "@niq-scoring/contracts/care-plan-resolver";
+import { resolveCarePlanGuidance, type CarePlanFacts, type MatchedCarePlan } from "@niq-scoring/contracts/care-plan-resolver";
 import { hasRecordedCancerType } from "@niq-scoring/contracts/cancer-type-ids";
 import { kidneyProteinRules, type FinalAssessmentDefinition } from "@niq-scoring/contracts/final-assessment";
 import { productIdentityName, productPlanItems, type ProductPlan } from "@niq-scoring/contracts/product-guidance";
@@ -227,14 +227,12 @@ function phaseProductNames(plan: ProductPlan) {
   return new Map(names.map(name => [productIdentityName(name), name]));
 }
 
-function productPhaseMap(definition: FinalAssessmentDefinition, selection: MatchedCarePlan["products"] | undefined) {
+function productPhaseMap(definition: FinalAssessmentDefinition, facts: CarePlanFacts, selection: MatchedCarePlan["products"] | undefined) {
   const selected = selection?.status === "selected" && selection.plans.length === 1 ? selection.plans[0] : undefined;
-  const plans = definition.carePlanGuidance?.products.plans;
-  if (!selected || selected.stage === "surgical" || !plans || !productPlanItems(selected).length) return undefined;
+  if (!selected || selected.stage === "surgical" || !productPlanItems(selected).length) return undefined;
 
   const phasePlans = treatmentProductStages.flatMap(stage => {
-    const plan = stage === selected.stage ? selected : plans.find(row =>
-      row.enabled && row.stage === stage && row.nutritionalStatus === selected.nutritionalStatus);
+    const plan = stage === selected.stage ? selected : resolveCarePlanGuidance(definition, facts, stage).products.plans[0];
     if (!plan) return [];
     const names = phaseProductNames(plan);
     return names.size ? [{ stage, names, duration: plan.duration.trim() }] : [];
@@ -265,7 +263,7 @@ function glimCriterionResults(answers: Facts["assessmentAnswers"]) {
   } as const;
 }
 
-export function buildApprovedReportSections(definition: FinalAssessmentDefinition, facts: Facts, riskCategoryId: string,
+export function buildApprovedReportSections(definition: FinalAssessmentDefinition, facts: Facts, carePlanFacts: CarePlanFacts & { riskCategoryId: string },
   status: NutritionalStatus | null, products?: MatchedCarePlan["products"]) {
   const currentWeightKg = facts.assessmentAnswers?.current_weight_kg ?? positiveObservation(facts, "current_weight_kg");
   const heightCm = facts.heightCm ?? positiveObservation(facts, "height_cm");
@@ -290,8 +288,8 @@ export function buildApprovedReportSections(definition: FinalAssessmentDefinitio
     }),
     ...(cycle ? (definition.carePlanGuidance?.cycleGuidance?.references ?? []).map(ref => ({ ...ref, id: `cycle:${ref.id}` })) : []),
   ];
-  const targets = nutritionTargets(definition, facts, riskCategoryId, currentWeightKg, bmi, heightCm);
-  const phases = productPhaseMap(definition, products);
+  const targets = nutritionTargets(definition, facts, carePlanFacts.riskCategoryId, currentWeightKg, bmi, heightCm);
+  const phases = productPhaseMap(definition, carePlanFacts, products);
   const savedSupplements = definition.carePlanGuidance?.otherSupplements;
   const otherSupplements = savedSupplements && hasRecordedCancerType(facts.cancerTypeId) ? publishedSupplementReferences(savedSupplements) : undefined;
   const dietaryIntake = definition.supportingInputs?.find(input => input.id === "dietary_intake")?.options

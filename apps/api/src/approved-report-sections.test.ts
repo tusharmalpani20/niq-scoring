@@ -358,6 +358,35 @@ test("the approved EON phase map uses the selected cart and enabled treatment pl
   expect(partial?.phases.map(row => row.stage)).toEqual(["pre_conditioning", "during_treatment"]);
 });
 
+test("the EON phase map applies the pancreatic exclusion before treatment when the active plan is during treatment", () => {
+  const { definition, facts } = fixture();
+  const assessment = { ...facts, cancerTypeId: "cancer_6", treatmentStatusId: "treatment_status_under_treatment" };
+  const packet = matchedReportPacket(definition, assessment, "moderate", date, [], "approved_niq");
+  expect(packet.carePlan.products.plans[0]).toMatchObject({ stage: "during_treatment", items: [
+    { productName: "Es-Invigour", quantityPerDay: 1 }, { productName: "Es Fortitude Protect", quantityPerDay: 2 },
+  ] });
+  const map = packet.approvedSections?.productPhaseMap;
+  expect(map?.commonProducts).toEqual(["Es-Invigour"]);
+  expect(map?.phases.map(({ stage, products }) => [stage, products])).toEqual([
+    ["pre_conditioning", []], ["during_treatment", ["Es Fortitude Protect"]], ["post_treatment", ["Es Fortitude Recover"]],
+  ]);
+});
+
+test("the EON phase map applies the leukaemia exclusion during treatment before a treatment has been selected", () => {
+  const { definition, facts } = fixture();
+  const assessment = { ...facts, cancerTypeId: "cancer_19", treatmentStatusId: "treatment_status_newly_diagnosed",
+    treatmentTypeIds: [], drugClassIds: [] };
+  const packet = matchedReportPacket(definition, assessment, "moderate", date, [], "approved_niq");
+  expect(packet.carePlan.products.plans[0]).toMatchObject({ stage: "pre_conditioning", items: [
+    { productName: "Es-Invigour", quantityPerDay: 1 }, { productName: "Es Fortitude Nourish", quantityPerDay: 2 },
+  ] });
+  const map = packet.approvedSections?.productPhaseMap;
+  expect(map?.commonProducts).toEqual(["Es-Invigour"]);
+  expect(map?.phases.map(({ stage, products }) => [stage, products])).toEqual([
+    ["pre_conditioning", ["Es Fortitude Nourish"]], ["during_treatment", []], ["post_treatment", ["Es Fortitude Recover"]],
+  ]);
+});
+
 test("the approved report passes through saved supplement wording and blank calcium fields", () => {
   const { definition, facts } = fixture();
   const before = matchedReportPacket(definition, facts, "moderate", date, [], "approved_niq");
