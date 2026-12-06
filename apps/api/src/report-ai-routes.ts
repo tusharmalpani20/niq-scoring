@@ -15,7 +15,7 @@ import { buildDeterministicReportFallback, ReportFallbackError } from "./report-
 import { manageReportAgents } from "./report-manager";
 import { buildApprovedReportEditorial } from "./report-approved-editorial";
 import { writeApprovedReportNarrative } from "./report-approved-narrative";
-import { approvedFoodCandidates, approvedFoodGuideContext, buildApprovedFoodGuide } from "./report-approved-food";
+import { applyFoodSuggestionEdits, approvedFoodCandidates, approvedFoodGuideContext, buildApprovedFoodGuide, foodSuggestionSources } from "./report-approved-food";
 import { relevantReportGlossary } from "./approved-report-sections";
 import { createReportAgentWorkers, isTransientReportModelError, ReportAttemptLost, ReportTraceError } from "./report-agent-worker";
 import { REPORT_AI_ACTIVE_MODEL, ReportModelError, type ReportTextProvider } from "./openrouter-report-client";
@@ -119,7 +119,7 @@ export function installReportAiRoutes(app: Hono, options: {
       if (evidence.length > 500 || JSON.stringify(evidence).length > 80_000) return c.json({ error: "REPORT_CONTEXT_TOO_LARGE" }, 422);
       const baselineVersion = definition.reportAi ? `rule-${rule.id}-r${rule.revision}-schema4-prompt102-manager5` : "baseline-v102-manager5";
       const approvedPromptFamily = `${baselineVersion}-approved-niq-`;
-      const promptVersion = approvedPresentation ? `${approvedPromptFamily}27` : baselineVersion;
+      const promptVersion = approvedPresentation ? `${approvedPromptFamily}29` : baselineVersion;
       const fingerprintFor = (version: string) => ruleChecksum({ endpoint: "report-content", assessmentReference: binding.assessmentReference, resultReference: input.resultReference,
         checksum: binding.checksum, promptVersion: version, facts: input.facts });
       const fingerprint = fingerprintFor(promptVersion);
@@ -195,16 +195,20 @@ export function installReportAiRoutes(app: Hono, options: {
         const modelEvidence = reportEvidence(definition, input.facts, classification, modelGuidance, { forModel: true });
         if (approvedPresentation) {
           const baseline = buildDeterministicReportFallback({ facts: input.facts, classification, guidance: modelGuidance, evidence: modelEvidence });
+          const foodSuggestions = foodContext ? foodSuggestionSources(buildApprovedFoodGuide(foodContext)) : [];
           const written = await writeApprovedReportNarrative({ invoke, evidence: modelEvidence,
             glossary: relevantReportGlossary(definition, modelEvidence.map(row => row.text)),
             baseline: baseline.narrative, drugClassRows: baseline.guidance.approvedSections?.drugClassRows ?? [],
-            foodCandidates, writerPrompt: aiConfig.writerPrompt, reviewerPrompt: aiConfig.reviewerPrompt });
+            foodCandidates, foodSuggestions, writerPrompt: aiConfig.writerPrompt, reviewerPrompt: aiConfig.reviewerPrompt });
           if (!written) return await fallbackResponse({ code: "EDITORIAL_REVIEW_EXHAUSTED" });
-          const { patientPlan, clinicianManagement, foodApprovedIds, ...editorialNarrative } = written;
+          const { patientPlan, clinicianManagement, foodApprovedIds, foodSuggestionEdits, ...editorialNarrative } = written;
+          const foodGuide = foodContext
+            ? applyFoodSuggestionEdits(buildApprovedFoodGuide(foodContext, foodApprovedIds), foodSuggestions, foodSuggestionEdits)
+            : undefined;
           const editorial = buildApprovedReportEditorial({ classification, evidence, narrative: editorialNarrative,
             drugClassRows: baseline.guidance.approvedSections?.drugClassRows ?? [], ...(patientPlan ? { patientPlan } : {}),
             ...(clinicianManagement ? { clinicianManagement } : {}),
-            ...(foodContext ? { foodGuide: buildApprovedFoodGuide(foodContext, foodApprovedIds) } : {}) });
+            ...(foodGuide ? { foodGuide } : {}) });
           const response = { runId, status: "READY" as const, assessmentReference: binding.assessmentReference,
             resultReference: input.resultReference, ruleVersionId: rule.id, checksum: binding.checksum,
             classification: { id: classification.id, label: classification.label }, model: provider?.model ?? REPORT_AI_ACTIVE_MODEL,
@@ -213,7 +217,8 @@ export function installReportAiRoutes(app: Hono, options: {
             issues: [], omittedNarrativeFields: [] };
           assertActive();
           if (jobLease && !await jobStore.renew(jobLease.id, jobLease.attemptId)) throw new ReportAttemptLost();
-          await recordTrace("run_complete", { status: "READY", generationMode: "AGENT", ...foodSelectionTrace(foodApprovedIds) });
+          await recordTrace("run_complete", { status: "READY", generationMode: "AGENT", ...foodSelectionTrace(foodApprovedIds),
+            ...(foodSuggestions.length ? { reviewedFoodSuggestionCount: foodSuggestionEdits?.length ?? 0 } : {}) });
           if (!await runStore.finish(runId, attemptId, "READY", response)) throw new ReportAttemptLost();
           return c.json(response);
         }

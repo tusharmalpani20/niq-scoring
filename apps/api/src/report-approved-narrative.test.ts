@@ -78,6 +78,29 @@ test("a missing field verdict cannot approve an unreviewed passage", async () =>
   expect(result).toBeNull();
 });
 
+test("publishes only independently reviewed food suggestions tied to supplied options", async () => {
+  const foodSuggestions = [
+    { id: "discussion-0", kind: "discussion", text: "Cooked white rice, unsalted" },
+    { id: "discussion-1", kind: "discussion", text: "Boiled carrots, unsalted" },
+    { id: "limit-0", kind: "limit", text: "Limit fried or greasy foods if they make you feel sick." },
+  ] as const;
+  const rice = { id: "discussion-0", text: "If nausea makes eating hard, ask your dietitian whether cooked white rice, unsalted, might suit you." };
+  const fried = { id: "limit-0", text: "If greasy meals make you feel sick, limit fried and greasy foods." };
+  const result = await writeApprovedReportNarrative({ ...input, foodSuggestions, invoke: async (step, _system, user) => {
+    if (step === "reviewer") {
+      expect(user).toContain(rice.text);
+      expect(user).toContain(fried.text);
+      expect(user).not.toContain("100 g");
+      expect(user).not.toContain("Unlisted recipe.");
+      return { ...acceptedReview, approvedFoodSuggestionIds: ["discussion-0", "discussion-1", "invented"] };
+    }
+    return { ...supported, foodSuggestionEdits: [rice, fried,
+      { id: "discussion-1", text: "Ask your dietitian whether 100 g of boiled carrots, unsalted, would suit you." },
+      { id: "invented", text: "Unlisted recipe." }] };
+  } });
+  expect(result?.foodSuggestionEdits).toEqual([rice]);
+});
+
 test("retains four eligible soft proteins unless the reviewer gives a source-backed reason", async () => {
   const foodCandidates = eligibleFoodCandidates({ diet: "vegetarian", requiresTextureReview: true });
   const result = await writeApprovedReportNarrative({ ...input, foodCandidates, invoke: async (step, _system, user, schema) => {
