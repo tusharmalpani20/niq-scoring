@@ -12,6 +12,12 @@ import { publishedSupplementReferences } from "./approved-report-supplement-refe
 import type { ReportContentRequest } from "./report-content";
 
 type Facts = ReportContentRequest["facts"];
+
+export function recordedDietaryIntake(definition: FinalAssessmentDefinition, facts: Facts): string | undefined {
+  return definition.supportingInputs?.find(input => input.id === "dietary_intake")?.options
+    .find(option => option.id === facts.assessmentAnswers?.dietary_intake)?.label;
+}
+
 type Range = { min: number; max: number };
 type DailyTarget = { perKg: Range; perDay: Range };
 type Reference = { id: string; text: string; url?: string };
@@ -292,8 +298,7 @@ export function buildApprovedReportSections(definition: FinalAssessmentDefinitio
   const phases = productPhaseMap(definition, carePlanFacts, products);
   const savedSupplements = definition.carePlanGuidance?.otherSupplements;
   const otherSupplements = savedSupplements && hasRecordedCancerType(facts.cancerTypeId) ? publishedSupplementReferences(savedSupplements) : undefined;
-  const dietaryIntake = definition.supportingInputs?.find(input => input.id === "dietary_intake")?.options
-    .find(option => option.id === facts.assessmentAnswers?.dietary_intake)?.label;
+  const dietaryIntake = recordedDietaryIntake(definition, facts);
   const monitoring = buildApprovedMonitoring({
     rows: drugClassRows, cycle, supplementEntries: otherSupplements?.entries, currentWeightKg, dietaryIntake,
     productsSelected: products?.status === "selected" && products.plans.some(plan => productPlanItems(plan).length > 0),

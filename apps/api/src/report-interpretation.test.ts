@@ -3,6 +3,117 @@ import { createFinalAssessmentTemplate } from "@niq-scoring/contracts/final-asse
 import { matchedReportPacket, reportContentRequestSchema, reportEvidence } from "./report-content";
 import { countInterpretationWords, MAX_NUTRITION_INTERPRETATION_WORDS } from "./report-language-policy";
 import { requiredCoverageSources } from "./report-coverage";
+import { buildDeterministicReportFallback } from "./report-fallback";
+import { writeApprovedReportNarrative } from "./report-approved-narrative";
+
+function approvedInterpretationCase(intake?: string, treatmentStatusId = "treatment_status_newly_diagnosed",
+  plannedTreatmentStartDate?: string) {
+  const definition = createFinalAssessmentTemplate("Approved interpretation");
+  const classification = { id: "moderate", label: "Moderate Risk" };
+  const facts = reportContentRequestSchema.parse({
+    assessmentReference: "synthetic", resultReference: "synthetic-result", idempotencyKey: "eating-and-treatment",
+    reportFormat: "approved_niq", facts: {
+      reviewedScore: 23, treatmentStatusId, assessmentDate: "2026-12-06", plannedTreatmentStartDate,
+      treatmentTypeIds: plannedTreatmentStartDate ? ["current_cancer_treatment_chemotherapy"] : [], drugClassIds: [],
+      confirmedToxicityIds: [], observations: [],
+      assessmentAnswers: { appetite_status: "appetite_status_no_appetite", dietary_intake: intake },
+    },
+  }).facts;
+  const guidance = matchedReportPacket(definition, facts, classification.id, facts.assessmentDate, [], "approved_niq");
+  const evidence = reportEvidence(definition, facts, classification, guidance, { forModel: true });
+  const baseline = buildDeterministicReportFallback({ facts, classification, guidance, evidence }).narrative;
+  return { evidence, baseline };
+}
+
+test("the approved writer and fallback distinguish reported appetite from recorded food intake", async () => {
+  for (const [answer, wording] of [
+    ["dietary_intake_normal", "normal food intake"],
+    ["dietary_intake_reduced", "reduced food intake"],
+    [undefined, undefined],
+  ] as const) {
+    const input = approvedInterpretationCase(answer);
+    const findings = input.baseline.keyFindings;
+    expect(findings.text).toContain("no appetite");
+    if (wording) {
+      expect(findings.text).toContain(wording);
+      expect(findings.evidenceIds).toContain("fact:dietary_intake");
+    } else {
+      expect(findings.text).not.toContain("food intake");
+      expect(findings.evidenceIds).not.toContain("fact:dietary_intake");
+    }
+    await writeApprovedReportNarrative({
+      ...input, glossary: [], writerPrompt: "", reviewerPrompt: "",
+      invoke: async (step, _system, user) => {
+        if (step === "writer") {
+          expect(user.includes('"id":"fact:dietary_intake"')).toBe(Boolean(answer));
+          return approvedEdition(input.baseline, findings);
+        }
+        return acceptAllInterpretationEdits;
+      },
+    });
+  }
+});
+
+const accept = { accepted: true, reason: "" };
+const acceptAllInterpretationEdits = { overview: accept, keyFindings: accept, overallSummary: accept, effectsAdvice: accept };
+function approvedEdition(baseline: ReturnType<typeof approvedInterpretationCase>["baseline"], keyFindings: typeof baseline.keyFindings) {
+  return { overview: baseline.overview, keyFindings, overallSummary: baseline.overallSummary, effectsAdvice: baseline.effectsAdvice };
+}
+
+test("the approved interpretation keeps authoritative facts even when a reviewer accepts a bad draft", async () => {
+  const input = approvedInterpretationCase("dietary_intake_normal", "treatment_status_newly_diagnosed", "2026-12-20");
+  const baseline = input.baseline.keyFindings;
+  const write = (text: string) => writeApprovedReportNarrative({
+    ...input, glossary: [], writerPrompt: "", reviewerPrompt: "",
+    invoke: async step => step === "reviewer" ? acceptAllInterpretationEdits : approvedEdition(input.baseline, {
+      text, evidenceIds: text ? baseline.evidenceIds : [],
+    }),
+  });
+  for (const text of [
+    baseline.text.replace("moderately malnourished", "well nourished"),
+    baseline.text.replace(/, with the patient currently classified as moderately malnourished/u, ""),
+    baseline.text.replace(/The patient is newly diagnosed[^.]*\./iu, ""),
+    baseline.text.replace(/The patient is newly diagnosed[^.]*\./iu, "The patient is currently receiving cytotoxic chemotherapy."),
+    baseline.text + " The patient is currently receiving cytotoxic chemotherapy.",
+    baseline.text + " The patient is well nourished.",
+    baseline.text.replace("normal food intake", "reduced food intake"),
+    "",
+  ]) {
+    expect(text).not.toBe(baseline.text);
+    const report = await write(text.trim());
+    expect((report ?? input.baseline).keyFindings).toEqual(baseline);
+  }
+  const supported = baseline.text + " Appetite remains a concern for this assessment.";
+  expect((await write(supported))?.keyFindings.text).toBe(supported);
+});
+
+test("fallback retains palliative status even when a treatment modality is documented", () => {
+  const { baseline } = approvedInterpretationCase(undefined, "treatment_status_palliative_care", "2026-12-20");
+  expect(baseline.keyFindings.text).toContain("receiving palliative care");
+  expect(baseline.keyFindings.text).toContain("cytotoxic chemotherapy planned");
+  expect(baseline.keyFindings.evidenceIds).toContain("fact:treatment_status");
+});
+
+test("the approved interpretation receives the consolidated Excel category names", () => {
+  const definition = createFinalAssessmentTemplate("Approved interpretation category names");
+  const date = "2026-12-06";
+  const facts = reportContentRequestSchema.parse({
+    assessmentReference: "synthetic", resultReference: "synthetic-result", idempotencyKey: "category-names",
+    reportFormat: "approved_niq", facts: { reviewedScore: 18, treatmentTypeIds: [], drugClassIds: [],
+      confirmedToxicityIds: [], assessmentDate: date, observations: [] },
+  }).facts;
+
+  for (const [id, risk, expected] of [
+    ["low", "Low Risk", "Well nourished"],
+    ["moderate", "Moderate Risk", "Moderately malnourished"],
+    ["high", "High Risk", "Malnourished"],
+  ] as const) {
+    const packet = matchedReportPacket(definition, facts, id, date, [], "approved_niq");
+    const evidence = reportEvidence(definition, facts, { id, label: risk }, packet, { forModel: true });
+    expect(evidence.find(row => row.id === "fact:nutritional_status")?.text)
+      .toBe(`Nutritional status for this risk category: ${expected}.`);
+  }
+});
 
 test("interpretation receives the recorded activity and appetite labels alongside risk and weight evidence", () => {
   const definition = createFinalAssessmentTemplate("Interpretation test");

@@ -8,7 +8,7 @@ import { resolveCarePlanGuidance } from "@niq-scoring/contracts/care-plan-resolv
 import { productExceptionActionText, productIdentityName, productPlanItems } from "@niq-scoring/contracts/product-guidance";
 import { cancerTypeIds, cancerTypeLabels } from "@niq-scoring/contracts/cancer-type-ids";
 import type { Product } from "./product-catalog";
-import { buildApprovedReportSections, matchingWorkbookRows, workbookReportId } from "./approved-report-sections";
+import { buildApprovedReportSections, matchingWorkbookRows, recordedDietaryIntake, workbookReportId } from "./approved-report-sections";
 import { approvedLine } from "./approved-report-source-lines";
 import { foodExclusions } from "./report-food-catalog";
 
@@ -383,7 +383,12 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
   }
   const nutritionalStatus = packet.carePlan.nutritionalStatus;
   if (nutritionalStatus) {
-    const labels = { well_nourished: "Well nourished", moderately_nourished: "Moderately nourished", severely_malnourished: "Severely malnourished" } as const;
+    // Approved reports use the nutritional category names in NIQ's consolidated workbook.
+    const labels = {
+      well_nourished: "Well nourished",
+      moderately_nourished: packet.approvedSections ? "Moderately malnourished" : "Moderately nourished",
+      severely_malnourished: packet.approvedSections ? "Malnourished" : "Severely malnourished",
+    } as const;
     evidence.push({ id: "fact:nutritional_status", text: `Nutritional status for this risk category: ${labels[nutritionalStatus]}.` });
   }
   if (facts.cancerTypeId && facts.cancerTypeId !== "cancer_other" && facts.cancerTypeId !== "cancer_unknown") {
@@ -402,6 +407,8 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
       if (label && (fieldId === "gastrointestinal_symptoms" || fieldId === "dietary_symptoms")) reportedSymptoms.add(label);
     }
   }
+  const intake = packet.approvedSections && recordedDietaryIntake(definition, facts);
+  if (intake) evidence.push({ id: "fact:dietary_intake", text: `Recorded dietary intake: ${intake}.` });
   // Expose the rationale for reported effects separately from possible-effect advice.
   for (const row of packet.approvedSections?.drugClassRows ?? []) {
     if (!row.rationale.trim()) continue;

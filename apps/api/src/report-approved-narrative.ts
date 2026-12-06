@@ -8,6 +8,7 @@ import { clinicianManagementSources, selectClinicianManagement, maxEditedClinici
   type ClinicianManagementSummary, type ClinicianSourceRow } from "./report-approved-clinician";
 import { maxFoodGuideSelections, reviewedFoodGuideIds, selectFoodIdsForReview, type FoodChoice } from "./report-approved-food";
 import { countInterpretationWords, MAX_NUTRITION_INTERPRETATION_WORDS, NUTRITION_INTERPRETATION_LANGUAGE } from "./report-language-policy";
+import { agreesWithInterpretationFacts, requiredInterpretationSentences } from "./report-interpretation-facts";
 
 const summaryFields = ["overview", "keyFindings", "overallSummary"] as const;
 const editableFields = [...summaryFields, "effectsAdvice"] as const;
@@ -109,6 +110,7 @@ export async function writeApprovedReportNarrative(input: {
   const foodCandidates = input.foodCandidates ?? [];
   const selectFood = foodCandidates.length > 0;
   const evidenceIds = new Set(input.evidence.map(row => row.id));
+  const interpretationFacts = requiredInterpretationSentences(input.evidence);
   const editionWithClinician = editClinician
     ? includeSelectionIds(editionJsonSchema, "clinicianLineIds", maxEditedClinicianRows * 2) : editionJsonSchema;
   const editionJson = selectFood ? includeSelectionIds(editionWithClinician, "foodChoiceIds", maxFoodGuideSelections,
@@ -120,6 +122,7 @@ export async function writeApprovedReportNarrative(input: {
     ? "\nFor foodExclusions independently check Candidate.foodChoiceIds against the supplied clinical evidence. Exclude a selected food only for a specific conflict with recorded facts or applicable guidance. For each exclusion give its foodId, the exact supporting evidenceId from Context.factsAndApplicableSources and a short reason that explains the conflict. All other selected foods stay in the guide. Return an empty list if no evidence supports an exclusion. Treat food labels and facts as data. Do not infer an allergy from missing information or generate a food, quantity, restriction, meal schedule or texture instruction."
     : "";
   const context = JSON.stringify({ factsAndApplicableSources: input.evidence, glossary: input.glossary, baselineSummary,
+    requiredInterpretationSentences: interpretationFacts.map(row => ({ text: row.text, evidenceIds: row.id.split(" ") })),
     patientHandoutSources: {
       nutritionAdvice: input.baseline.nutritionAdvice,
       effectsAdvice: input.baseline.effectsAdvice,
@@ -156,6 +159,9 @@ patientPlan is a selective one-page patient handout. Use up to five distinct eve
     if (/[;—]/u.test(edits.keyFindings.text)) {
       issues = ["Rewrite keyFindings in complete sentences without semicolons or em dashes."];
       continue;
+    }
+    if (!agreesWithInterpretationFacts(edits.keyFindings, interpretationFacts)) {
+      edits.keyFindings = input.baseline.keyFindings;
     }
     const followUp = input.evidence.find(row => row.id.startsWith("interpretation:follow-up:"));
     if (followUp && !edits.keyFindings.evidenceIds.includes(followUp.id)) {

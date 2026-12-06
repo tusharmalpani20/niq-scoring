@@ -1153,7 +1153,8 @@ test.each(["legacy", "approved_niq"] as const)("%s prompts exclude patient ident
   expect(outbound).toContain("Current weight: 68.4 kg");
   expect(outbound).toContain("Treatment is planned to start after this assessment");
   if (approved) {
-    expect(outbound).toContain("with the patient currently classified as [exact nutritional status]");
+    expect(outbound).toContain("Open with the reviewed NIQ nutritional risk and the supplied nutrition category.");
+    expect(outbound).toContain("When it is absent, finish with the main nutrition concern found in the assessment");
     expect(outbound).toContain("verify that each interpretation is supported");
   }
 });
@@ -1311,7 +1312,10 @@ test("an exhausted reviewer completes the same durable job from pinned guidance 
 
 const approvedTestEdition = {
   overview: omittedPart,
-  keyFindings: { text: "Your NIQ score of 12 indicates low risk.", evidenceIds: ["fact:niq_risk"] },
+  keyFindings: {
+    text: "The NIQ assessment indicates low nutritional risk, with the patient currently classified as well nourished.",
+    evidenceIds: ["fact:niq_risk", "fact:nutritional_status"],
+  },
   overallSummary: { text: "The assessment identified low nutrition risk.", evidenceIds: ["fact:niq_risk"] },
   effectsAdvice: omittedPart,
 };
@@ -1453,7 +1457,7 @@ test("a queued approved job can recover across a compatible prompt-version rollo
     headers: { authorization: `Bearer ${f.token}` },
   })).json();
   expect(poll).toMatchObject({ status: "READY", attempts: 2, response: { generationMode: "AGENT", runId: run.id } });
-  expect(run.promptVersion).toEndWith("-approved-niq-22");
+  expect(run.promptVersion).toEndWith("-approved-niq-26");
   expect(runs.runs).toHaveLength(1);
 });
 
