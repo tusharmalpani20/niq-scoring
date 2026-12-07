@@ -9,14 +9,18 @@ const supportedTumourTypes = new Set([
 ]);
 const supportedAppetites = new Set(["appetite_status_normal", ...WEIGHT_PROJECTION_TRIGGERS.appetiteIds]);
 
-/** Return the projected percentage reduction from the three recorded assessment answers. */
+/** Return the projected percentage reduction from the recorded assessment inputs. */
 export function evaluateWeightProjection(rule: WeightProjectionRule | undefined, inputs: {
   treatmentTypeIds?: readonly string[] | null;
+  treatmentStatusId?: string | null;
   tumourTypeId?: string | null;
   appetiteId?: string | null;
 }): number | null {
-  const { treatmentTypeIds, tumourTypeId, appetiteId } = inputs;
-  if (!rule || !treatmentTypeIds?.length || treatmentTypeIds.some(id => !supportedTreatments.has(id))
+  const { treatmentStatusId, tumourTypeId, appetiteId } = inputs;
+  const treatmentTypeIds = inputs.treatmentTypeIds ?? [];
+  // The assessment hides current treatment for newly diagnosed patients.
+  if (!rule || (!treatmentTypeIds.length && treatmentStatusId !== "treatment_status_newly_diagnosed")
+    || treatmentTypeIds.some(id => !supportedTreatments.has(id))
     || !tumourTypeId || !supportedTumourTypes.has(tumourTypeId)
     || !appetiteId || !supportedAppetites.has(appetiteId)) return null;
 

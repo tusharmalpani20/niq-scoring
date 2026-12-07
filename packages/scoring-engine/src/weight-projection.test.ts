@@ -38,3 +38,18 @@ test("skips the projection when any required answer is missing or unsupported", 
   expect(evaluateWeightProjection(rule, { ...baseline, tumourTypeId: "unknown" })).toBeNull();
   expect(evaluateWeightProjection(rule, { ...baseline, appetiteId: "unknown" })).toBeNull();
 });
+
+test("counts zero treatments for a newly diagnosed patient with a recorded tumour type and appetite", () => {
+  const beforeTreatment = {
+    ...baseline, treatmentStatusId: "treatment_status_newly_diagnosed", treatmentTypeIds: [],
+  };
+  expect(evaluateWeightProjection(rule, beforeTreatment)).toBe(0);
+  expect(evaluateWeightProjection(rule, { ...beforeTreatment, appetiteId: "appetite_status_reduced" })).toBe(2);
+  const metastatic = { ...beforeTreatment, tumourTypeId: "tumour_type_metastatic_secondary" };
+  expect(evaluateWeightProjection(rule, metastatic)).toBe(2);
+  expect(evaluateWeightProjection(rule, { ...metastatic, appetiteId: "appetite_status_reduced" })).toBe(5);
+  expect(evaluateWeightProjection(rule, { ...beforeTreatment, appetiteId: null })).toBeNull();
+  expect(evaluateWeightProjection(rule, { ...beforeTreatment, tumourTypeId: null })).toBeNull();
+  expect(evaluateWeightProjection(rule, { ...beforeTreatment, treatmentTypeIds: ["current_cancer_treatment_other"] })).toBeNull();
+  expect(evaluateWeightProjection(rule, { ...beforeTreatment, treatmentStatusId: "treatment_status_under_treatment" })).toBeNull();
+});

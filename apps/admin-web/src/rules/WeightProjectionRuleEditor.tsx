@@ -32,7 +32,7 @@ export function WeightProjectionRuleEditor({ value, disabled, onChange }: Props)
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h3 className="font-medium">Weight projection</h3>
-        <p className="mt-1 text-sm text-muted-foreground">Requires answers for treatment, tumour type and appetite.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Uses recorded weight, tumour type, appetite and current treatments. For newly diagnosed patients with no active treatment, the treatment count is zero.</p>
       </div>
       {!disabled && <Button type="button" variant="outline" size="sm" onClick={open}>{value ? "Edit weight projection" : "Add weight projection"}</Button>}
     </div>
@@ -61,7 +61,7 @@ export function WeightProjectionRuleEditor({ value, disabled, onChange }: Props)
       <DialogContent className="max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{value ? "Edit weight projection" : "Add weight projection"}</DialogTitle>
-          <DialogDescription>Weight is maintained at 0% loss when all three answers are present and none triggers a flag.</DialogDescription>
+          <DialogDescription>When the required inputs produce no flags, the projection keeps the recorded weight.</DialogDescription>
         </DialogHeader>
         {editing && <div className="space-y-3">{editableOutcomes.map(([key, label]) => <label key={key} className="block space-y-1 text-sm font-medium">
           <span>{label}</span>

@@ -282,7 +282,8 @@ export function buildApprovedReportSections(definition: FinalAssessmentDefinitio
   const tumourTypeId = facts.tumourTypeIds?.find(value => value === rules?.weightProjection?.triggers.tumourTypeId)
     ?? facts.tumourTypeIds?.[0];
   const projectionPercent = evaluateWeightProjection(rules?.weightProjection, {
-    treatmentTypeIds: facts.treatmentTypeIds, tumourTypeId: tumourTypeId ?? null, appetiteId: facts.assessmentAnswers?.appetite_status ?? null,
+    treatmentTypeIds: facts.treatmentTypeIds, treatmentStatusId: facts.treatmentStatusId ?? null,
+    tumourTypeId: tumourTypeId ?? null, appetiteId: facts.assessmentAnswers?.appetite_status ?? null,
   });
   const drugClassRows = buildDrugClassRows(definition, facts, status);
   const cycle = matchedCycle(definition, facts, drugClassRows);

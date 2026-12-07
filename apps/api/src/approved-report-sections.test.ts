@@ -145,6 +145,19 @@ test("the approved calculations use recorded inputs and leave missing, ineligibl
   expect(incomplete).not.toHaveProperty("cycle");
 });
 
+test("a newly diagnosed assessment can show a weight projection before treatment", () => {
+  const { definition, facts } = fixture();
+  const beforeTreatment = {
+    ...facts, treatmentStatusId: "treatment_status_newly_diagnosed",
+    treatmentTypeIds: [], drugClassIds: [], tumourTypeIds: ["tumour_type_solid"], weightSixMonthsKg: undefined,
+  };
+  const sections = matchedReportPacket(definition, beforeTreatment, "moderate", date, [], "approved_niq").approvedSections;
+  expect(sections?.weightProjection).toEqual({
+    horizonDays: 14, lossPercent: 2, baselineWeightKg: 56, projectedWeightKg: 54.9,
+  });
+  expect(sections).not.toHaveProperty("glimBmi");
+});
+
 test("the December GLIM results follow saved assessment options when six-month weight is recorded", () => {
   const { definition, facts } = fixture();
   const calculate = (answers: typeof facts.assessmentAnswers, weightSixMonthsKg?: number) => {
