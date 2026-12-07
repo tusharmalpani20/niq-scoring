@@ -159,6 +159,37 @@ test("kidney protein uses the nutrition category unless a configured exception a
   }
 });
 
+test("approved report guidance repeats the calculated protein target without changing the saved rule", () => {
+  const { definition, facts } = fixture();
+  const source = definition.reportGuidance!.toxicityWorkbook!.rules[0]!;
+  const general = "• Maintain energy intake of approximately 25–30 kcal/kg/day and protein intake of 1–1.5 g/kg/day, with a protein source at each meal.";
+  const classAdvice = "• Keep protein above 1 g protein/kg/day to support muscle.\n• A snack provides 6 g of protein per serving.\n• Protein should be individualised (1.2–1.5 g/kg) according to clinical condition.\n• Aim for 45 g protein/day.\n• Review if protein intake falls below 0.8 g/kg/day.\n• Retain the separate 0.5 g/kg/day dose specified by the care team.";
+  const escalation = "• Escalate if protein intake falls below 0.7 g/kg/day.";
+  const variant = { ...source.variants.well_nourished, intervention: classAdvice, escalation };
+  source.variants.well_nourished = variant;
+  definition.reportGuidance!.toxicityWorkbook!.rules.push({ ...source, row: 98, classId: null,
+    effect: "Reduced intake · weight loss", variants: { ...source.variants, well_nourished: { ...variant, intervention: general } } });
+  definition.reportGuidance!.nutrition.find(row => row.riskCategoryId === "low")!.targets = {
+    energy: { min: 25, max: 30 }, protein: { min: 1, max: 1.2 }, fluids: { min: 30, max: 35 },
+  };
+  const classification = { id: "low", label: "Low Risk" };
+  for (const [dialysisStatusId, expected, daily] of [["peritoneal_dialysis", "1–1.2", "56–67.2"], ["haemodialysis", "1.2–1.5", "67.2–84"]] as const) {
+    const renal = { ...facts, coMorbidityIds: [kidneyDisease], dialysisStatusId };
+    const packet = matchedReportPacket(definition, renal, classification.id, date, [], "approved_niq");
+    expect(packet.approvedSections?.drugClassRows.find(row => row.id === "workbook_98")?.intervention)
+      .toBe(general.replace("1–1.5 g/kg/day", `${expected} g/kg/day`));
+    expect(packet.approvedSections?.drugClassRows[0]?.intervention)
+      .toBe(classAdvice.replace("above 1 g protein/kg/day", `${expected} g protein/kg/day`)
+        .replace("1.2–1.5 g/kg)", `${expected} g/kg/day)`).replace("45 g protein/day", `${daily} g protein/day`));
+    expect(packet.approvedSections?.drugClassRows[0]?.escalation).toBe(escalation);
+    const evidence = reportEvidence(definition, renal, classification, packet, { forModel: true });
+    expect(evidence.find(item => item.id === "possible:toxicity:workbook_98")?.text)
+      .toContain(`protein intake of ${expected} g/kg/day, with a protein source at each meal.`);
+  }
+  expect(definition.reportGuidance!.toxicityWorkbook!.rules.at(-1)?.variants.well_nourished.intervention).toBe(general);
+  expect(source.variants.well_nourished.intervention).toBe(classAdvice);
+});
+
 test("a newly diagnosed assessment can show a weight projection before treatment", () => {
   const { definition, facts } = fixture();
   const beforeTreatment = {

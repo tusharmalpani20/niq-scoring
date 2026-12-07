@@ -8,6 +8,7 @@ import { evaluateCachexia } from "@niq-scoring/scoring-engine/cachexia";
 import { evaluateWeightProjection } from "@niq-scoring/scoring-engine/weight-projection";
 import { buildCycleActions } from "./approved-report-cycle-actions";
 import { buildApprovedMonitoring } from "./approved-report-monitoring";
+import { useCalculatedProtein } from "./approved-report-protein";
 import { publishedSupplementReferences } from "./approved-report-supplement-references";
 import type { ReportContentRequest } from "./report-content";
 
@@ -47,7 +48,7 @@ export function matchingWorkbookRows(definition: FinalAssessmentDefinition, fact
 
 export const workbookReportId = (row: WorkbookRow) => `workbook_${row.row}`;
 
-function buildDrugClassRows(definition: FinalAssessmentDefinition, facts: Facts, status: NutritionalStatus | null) {
+function buildDrugClassRows(definition: FinalAssessmentDefinition, facts: Facts, status: NutritionalStatus | null, protein?: DailyTarget) {
   const workbook = definition.reportGuidance?.toxicityWorkbook;
   if (!workbook || !status) return [];
   return matchingWorkbookRows(definition, facts).flatMap(row => {
@@ -71,7 +72,8 @@ function buildDrugClassRows(definition: FinalAssessmentDefinition, facts: Facts,
       id: workbookReportId(row), classId: row.classId, classLabel: row.classLabel, treatmentTypeId: row.treatmentTypeId,
       effect: row.effect.trim(), riskDots: toxicityWorkbookRiskDots(workbook.riskMatrix, row.risk, status),
       ...(frequencyBasis ? { frequencyBasis } : {}),
-      intervention, escalation, actionOwner: classOnlyAdvice(variant.actionOwner), rationale: classOnlyAdvice(variant.rationale),
+      intervention: useCalculatedProtein(intervention, protein), escalation,
+      actionOwner: classOnlyAdvice(variant.actionOwner), rationale: classOnlyAdvice(variant.rationale),
       referenceIds: variant.referenceIds.map(id => `drug:${id}`),
     }];
   });
@@ -269,9 +271,9 @@ function glimCriterionResults(answers: Facts["assessmentAnswers"]) {
 }
 
 export function buildApprovedReportSections(definition: FinalAssessmentDefinition, facts: Facts, carePlanFacts: CarePlanFacts & { riskCategoryId: string },
-  care: MatchedCarePlan, includeProducts: boolean) {
+  care: MatchedCarePlan, approvedFormat: boolean) {
   const status = care.nutritionalStatus;
-  const products = includeProducts ? care.products : undefined;
+  const products = approvedFormat ? care.products : undefined;
   const currentWeightKg = facts.assessmentAnswers?.current_weight_kg ?? positiveObservation(facts, "current_weight_kg");
   const heightCm = facts.heightCm ?? positiveObservation(facts, "height_cm");
   const bmi = facts.bmi ?? positiveObservation(facts, "bmi") ??
@@ -286,7 +288,8 @@ export function buildApprovedReportSections(definition: FinalAssessmentDefinitio
     treatmentTypeIds: facts.treatmentTypeIds, treatmentStatusId: facts.treatmentStatusId ?? null,
     tumourTypeId: tumourTypeId ?? null, appetiteId: facts.assessmentAnswers?.appetite_status ?? null,
   });
-  const drugClassRows = buildDrugClassRows(definition, facts, status);
+  const targets = nutritionTargets(definition, facts, carePlanFacts.riskCategoryId, currentWeightKg, bmi, heightCm);
+  const drugClassRows = buildDrugClassRows(definition, facts, status, approvedFormat ? targets?.protein : undefined);
   const cycle = matchedCycle(definition, facts, drugClassRows);
   const usedDrugReferenceIds = new Set(drugClassRows.flatMap(row => row.referenceIds));
   const references: Reference[] = [
@@ -296,7 +299,6 @@ export function buildApprovedReportSections(definition: FinalAssessmentDefinitio
     }),
     ...(cycle ? (definition.carePlanGuidance?.cycleGuidance?.references ?? []).map(ref => ({ ...ref, id: `cycle:${ref.id}` })) : []),
   ];
-  const targets = nutritionTargets(definition, facts, carePlanFacts.riskCategoryId, currentWeightKg, bmi, heightCm);
   const phases = productPhaseMap(definition, carePlanFacts, products);
   const savedSupplements = definition.carePlanGuidance?.otherSupplements;
   const otherSupplements = savedSupplements && hasRecordedCancerType(facts.cancerTypeId) ? publishedSupplementReferences(savedSupplements) : undefined;

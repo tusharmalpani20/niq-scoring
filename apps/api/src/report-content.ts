@@ -9,6 +9,7 @@ import { productExceptionActionText, productIdentityName, productPlanItems } fro
 import { cancerTypeIds, cancerTypeLabels } from "@niq-scoring/contracts/cancer-type-ids";
 import type { Product } from "./product-catalog";
 import { buildApprovedReportSections, matchingWorkbookRows, recordedDietaryIntake, workbookReportId } from "./approved-report-sections";
+import { useCalculatedProtein } from "./approved-report-protein";
 import { approvedLine } from "./approved-report-source-lines";
 import { foodExclusions } from "./report-food-catalog";
 
@@ -252,13 +253,15 @@ export function matchedReportPacket(definition: FinalAssessmentDefinition, facts
   const sections = useWorkbook || reportFormat === "approved_niq"
     ? buildApprovedReportSections(definition, facts, carePlanFacts, care, reportFormat === "approved_niq") : undefined;
   const approvedSections = reportFormat === "approved_niq" ? sections : undefined;
+  const protein = approvedSections?.nutritionTargets?.protein;
+  const reportText = (text: string) => useCalculatedProtein(text, protein);
   const possibleToxicities = useWorkbook ? (sections?.drugClassRows ?? []).map(row => ({
     id: row.id, classId: row.classId ?? "all_cytotoxic", treatmentTypeId: row.treatmentTypeId,
     expectedToxicity: row.effect, nutritionalInterventions: [row.intervention, row.escalation, row.actionOwner].filter(Boolean).join("\n"),
     requiresDrugConfirmation: false,
   })) : report.possibleToxicities.filter(row => !row.requiresDrugConfirmation)
     .map(({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions, requiresDrugConfirmation }) =>
-      ({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions, requiresDrugConfirmation }));
+      ({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions: reportText(nutritionalInterventions), requiresDrugConfirmation }));
   const selectedNames = new Set(care.products.plans.flatMap(plan => (plan.items?.map(item => item.productName)
     ?? plan.productNames ?? plan.products.split(" + ").map(name => name.trim())).map(productIdentityName)));
   const productDetails = care.products.status === "selected" ? catalog.filter(product =>
@@ -286,18 +289,18 @@ export function matchedReportPacket(definition: FinalAssessmentDefinition, facts
     // A matched structured target belongs to the calculation display. Legacy
     // guidance keeps its wording for callers on the previous report format.
     nutritionInterventions: report.nutrition.filter(row => !approvedSections || !row.targets)
-      .map(({ id, label, coreStrategy, clinicalActions }) => ({ id, label, coreStrategy, clinicalActions })),
+      .map(({ id, label, coreStrategy, clinicalActions }) => ({ id, label, coreStrategy: reportText(coreStrategy), clinicalActions: reportText(clinicalActions) })),
     toxicityInterventions: report.toxicity.map(({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions }) =>
-      ({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions })),
+      ({ id, classId, treatmentTypeId, expectedToxicity, nutritionalInterventions: reportText(nutritionalInterventions) })),
     // Give the report agent every enabled intervention for the selected
     // treatment and drug class. These are options, not observed symptoms.
     possibleToxicities,
-    classGuidance: approvedSections && useWorkbook ? [] : report.classGuidance,
+    classGuidance: approvedSections && useWorkbook ? [] : report.classGuidance.map(row => ({ ...row, guidance: reportText(row.guidance) })),
     ...(approvedSections ? { approvedSections } : {}),
     carePlan: {
       nutritionalStatus: care.nutritionalStatus,
-      treatmentGuidance: care.treatmentGuidance.map(({ id, treatmentTypeId, nutritionalStatus, guidance }) => ({ id, treatmentTypeId, nutritionalStatus, guidance })),
-      coMorbidities: care.coMorbidities.map(({ id, conditionId, label, guidance }) => ({ id, conditionId, label, guidance })),
+      treatmentGuidance: care.treatmentGuidance.map(({ id, treatmentTypeId, nutritionalStatus, guidance }) => ({ id, treatmentTypeId, nutritionalStatus, guidance: reportText(guidance) })),
+      coMorbidities: care.coMorbidities.map(({ id, conditionId, label, guidance }) => ({ id, conditionId, label, guidance: reportText(guidance) })),
       products: { status: care.products.status, catalog: productDetails, plans: care.products.plans.map(publicPlan),
         ...(care.products.choices ? { choices: care.products.choices.map(publicPlan) } : {}),
         notes: productNotes.map(({ id, kind, label, match, action, guidance }) => ({ id, kind, label, match, action, guidance })),
