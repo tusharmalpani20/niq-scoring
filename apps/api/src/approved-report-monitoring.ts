@@ -31,7 +31,7 @@ export function buildApprovedMonitoring(input: {
   cycle: CycleGuide | undefined;
   nutritionalStatus: NutritionalStatus | null;
   treatmentGuidance: MatchedCarePlan["treatmentGuidance"];
-  beforeTreatment: boolean;
+  treatmentStatusId: string | null | undefined;
   supplementEntries: readonly { nutrient: string; action?: string | undefined }[] | undefined;
   currentWeightKg: number | undefined;
   dietaryIntake: string | undefined;
@@ -45,7 +45,7 @@ export function buildApprovedMonitoring(input: {
   const baselines: Measurement[] = [];
   if (currentWeightKg) baselines.push({ id: "weight", parameter: "Body weight", baseline: `${currentWeightKg} kg`, referenceIds: [] });
   if (dietaryIntake) baselines.push({ id: "intake", parameter: "Dietary intake", baseline: dietaryIntake, referenceIds: [] });
-  if (input.beforeTreatment) return {
+  if (input.treatmentStatusId === "treatment_status_newly_diagnosed") return {
     beforeTreatment: true as const, steps: supplementPlan ? [supplementPlan] : [], measurements: baselines, checklist: [],
   };
   const find = (pattern: RegExp) => approvedLine(rows, "intervention", pattern);
@@ -136,7 +136,8 @@ export function buildApprovedMonitoring(input: {
     checklist.push({ id: "swallowing", label: "Review swallowing difficulty and confirm suitable food texture." });
   }
   const treatmentChecks = [
-    ...drugClassMonitoringChecks(rows, input.nutritionalStatus, [stagedCare, counselling, oralGuidance, intakeTrigger, weightTrigger, enteral]),
+    ...drugClassMonitoringChecks(rows, input.nutritionalStatus, [stagedCare, counselling, oralGuidance, intakeTrigger, weightTrigger, enteral],
+      input.treatmentStatusId === "treatment_status_under_treatment"),
     ...radiation.treatmentChecks.map(check => ({ ...check,
       escalations: check.escalations.filter(line => line !== enteralTrigger?.text) })),
   ].filter(check => check.checks.length || check.escalations.length);

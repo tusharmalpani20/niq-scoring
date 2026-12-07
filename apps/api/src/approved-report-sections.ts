@@ -305,7 +305,7 @@ export function buildApprovedReportSections(definition: FinalAssessmentDefinitio
   const monitoring = buildApprovedMonitoring({
     rows: drugClassRows, cycle, supplementEntries: otherSupplements?.entries, currentWeightKg, dietaryIntake,
     nutritionalStatus: status, treatmentGuidance: care.treatmentGuidance,
-    beforeTreatment: facts.treatmentStatusId === "treatment_status_newly_diagnosed",
+    treatmentStatusId: facts.treatmentStatusId,
     productsSelected: products?.status === "selected" && products.plans.some(plan => productPlanItems(plan).length > 0),
     swallowingDifficulty: Boolean(facts.assessmentAnswers?.gastrointestinal_symptoms?.includes("gastrointestinal_symptoms_dysphagia")),
   });
