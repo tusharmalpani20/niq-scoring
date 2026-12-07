@@ -317,7 +317,7 @@ export function buildApprovedReportSections(definition: FinalAssessmentDefinitio
     } } : {}),
     ...(rules?.weightProjection && currentWeightKg && projectionPercent !== null ? { weightProjection: {
       horizonDays: rules.weightProjection.horizonDays ?? 14 as const, lossPercent: projectionPercent,
-      baselineWeightKg: currentWeightKg, projectedWeightKg: rounded(currentWeightKg * (1 - projectionPercent / 100), 1),
+      baselineWeightKg: currentWeightKg, projectedWeightKg: currentWeightKg * (1 - projectionPercent / 100),
     } } : {}),
     ...(cycle ? { cycle } : {}),
     ...(phases ? { productPhaseMap: phases } : {}),

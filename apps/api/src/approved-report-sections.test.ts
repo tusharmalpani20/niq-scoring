@@ -128,8 +128,9 @@ test("the approved calculations use recorded inputs and leave missing, ineligibl
     nutritionTargets: { energy: { perDay: { min: 1680, max: 1960 } }, weightBasis: "actual" },
     glimBmi: { band: "moderate_low_bmi", ageYears: 70 },
     cachexia: { band: "cachexia" },
-    weightProjection: { horizonDays: 14, lossPercent: 5, baselineWeightKg: 56, projectedWeightKg: 53.2 },
+    weightProjection: { horizonDays: 14, lossPercent: 5, baselineWeightKg: 56 },
   });
+  expect(result?.weightProjection?.projectedWeightKg).toBeCloseTo(53.2, 5);
   const renal = { ...facts, coMorbidityIds: [kidneyDisease], kidneyDiseaseTypeId: "ckd" as const };
   const unspecifiedStage = matchedReportPacket(definition, { ...renal, dialysisStatusId: "not_on_dialysis" }, "moderate", date, [], "approved_niq").approvedSections?.nutritionTargets;
   expect(unspecifiedStage?.energy?.perDay).toEqual({ min: 1680, max: 1960 });
@@ -152,10 +153,29 @@ test("a newly diagnosed assessment can show a weight projection before treatment
     treatmentTypeIds: [], drugClassIds: [], tumourTypeIds: ["tumour_type_solid"], weightSixMonthsKg: undefined,
   };
   const sections = matchedReportPacket(definition, beforeTreatment, "moderate", date, [], "approved_niq").approvedSections;
-  expect(sections?.weightProjection).toEqual({
-    horizonDays: 14, lossPercent: 2, baselineWeightKg: 56, projectedWeightKg: 54.9,
+  expect(sections?.weightProjection).toMatchObject({
+    horizonDays: 14, lossPercent: 2, baselineWeightKg: 56,
   });
+  expect(sections?.weightProjection?.projectedWeightKg).toBeCloseTo(54.88, 5);
   expect(sections).not.toHaveProperty("glimBmi");
+});
+
+test("weight projection preserves the recorded precision until the report formats it", () => {
+  const { definition, facts } = fixture();
+  const beforeTreatment = {
+    ...facts, treatmentStatusId: "treatment_status_newly_diagnosed",
+    treatmentTypeIds: [], drugClassIds: [], tumourTypeIds: ["tumour_type_solid"],
+    assessmentAnswers: { current_weight_kg: 63.503, appetite_status: "appetite_status_normal" },
+  };
+  const project = (candidate: typeof beforeTreatment) =>
+    matchedReportPacket(definition, candidate, "moderate", date, [], "approved_niq").approvedSections?.weightProjection;
+  expect(project(beforeTreatment)).toEqual({
+    horizonDays: 14, lossPercent: 0, baselineWeightKg: 63.503, projectedWeightKg: 63.503,
+  });
+  const reducedAppetite = project({ ...beforeTreatment, assessmentAnswers: {
+    ...beforeTreatment.assessmentAnswers, appetite_status: "appetite_status_reduced",
+  } });
+  expect(reducedAppetite?.projectedWeightKg).toBeCloseTo(62.23294, 5);
 });
 
 test("the December GLIM results follow saved assessment options when six-month weight is recorded", () => {
