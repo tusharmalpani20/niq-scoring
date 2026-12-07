@@ -208,18 +208,17 @@ function nutritionTargets(definition: FinalAssessmentDefinition, facts: Facts, r
   const weightKg = idealKg !== undefined && adjusted ? idealKg + adjusted.weightDifferenceFactor * (currentWeightKg - idealKg) : currentWeightKg;
   const renal = facts.coMorbidityIds?.includes(kidneyDisease);
   const cardiac = facts.coMorbidityIds?.includes(cardiacDisease);
+  // The assessment does not capture CKD stage, so stage-specific rules cannot match here.
   const renalProtein = renal && exceptions ? kidneyProteinRules(exceptions).find(rule =>
     rule.dialysisStatusId !== "not_on_dialysis" && rule.dialysisStatusId === facts.dialysisStatusId)?.protein : undefined;
-  const proteinRange = renal ? renalProtein : protein;
+  const kidneyFluidNote = exceptions?.kidneyFluidNote;
   const restrictionNote = exceptions?.fluidRestrictionNote?.replace(/\bfluide\b/u, "fluid");
-  const notes = renal ? [
-    ...(renalProtein ? [] : ["Your care team will individualise your protein target."]),
-    ...(exceptions?.kidneyFluidNote ? [exceptions.kidneyFluidNote] : []),
-  ] : cardiac ? [cardiacFluidGuidance] : restrictionNote ? [restrictionNote] : [];
+  const notes = renal ? (kidneyFluidNote ? [kidneyFluidNote] : [])
+    : cardiac ? [cardiacFluidGuidance] : restrictionNote ? [restrictionNote] : [];
   return {
     weightKg: rounded(weightKg, 2), weightBasis: idealKg === undefined ? "actual" as const : "adjusted" as const,
     energy: scaledTarget(energy, weightKg),
-    ...(proteinRange ? { protein: scaledTarget(proteinRange, weightKg, 1) } : {}),
+    protein: scaledTarget(renalProtein ?? protein, weightKg, 1),
     ...(!renal && !cardiac ? { fluid: scaledTarget(fluids, weightKg) } : {}),
     notes,
   };

@@ -121,7 +121,7 @@ test("the approved report matches the selected cycle and workbook variant, with 
   expect(matchedReportPacket(definition, { ...facts, drugClassIds: ["other"] }, "moderate", date, [], "approved_niq").possibleToxicities).toEqual([]);
 });
 
-test("the approved calculations use recorded inputs and leave missing, ineligible and stage-sensitive results absent", () => {
+test("the approved calculations use recorded inputs and leave missing or ineligible results absent", () => {
   const { definition, facts } = fixture();
   const result = matchedReportPacket(definition, facts, "moderate", date, [], "approved_niq").approvedSections;
   expect(result).toMatchObject({
@@ -131,19 +131,32 @@ test("the approved calculations use recorded inputs and leave missing, ineligibl
     weightProjection: { horizonDays: 14, lossPercent: 5, baselineWeightKg: 56 },
   });
   expect(result?.weightProjection?.projectedWeightKg).toBeCloseTo(53.2, 5);
-  const renal = { ...facts, coMorbidityIds: [kidneyDisease], kidneyDiseaseTypeId: "ckd" as const };
-  const unspecifiedStage = matchedReportPacket(definition, { ...renal, dialysisStatusId: "not_on_dialysis" }, "moderate", date, [], "approved_niq").approvedSections?.nutritionTargets;
-  expect(unspecifiedStage?.energy?.perDay).toEqual({ min: 1680, max: 1960 });
-  expect(unspecifiedStage).not.toHaveProperty("protein");
-  expect(unspecifiedStage).not.toHaveProperty("fluid");
-  expect(unspecifiedStage?.notes).toContain(kidneyFluidNote);
-  const dialysis = matchedReportPacket(definition, { ...renal, dialysisStatusId: "haemodialysis" }, "moderate", date, [], "approved_niq").approvedSections?.nutritionTargets;
-  expect(dialysis?.protein?.perDay).toEqual({ min: 67.2, max: 84 });
   const incomplete = matchedReportPacket(definition, { ...facts, weightSixMonthsKg: undefined, tumourTypeIds: undefined, cycleDays: undefined }, "moderate", date, [], "approved_niq").approvedSections;
   expect(incomplete).not.toHaveProperty("glimBmi");
   expect(incomplete).not.toHaveProperty("cachexia");
   expect(incomplete).not.toHaveProperty("weightProjection");
   expect(incomplete).not.toHaveProperty("cycle");
+});
+
+test("kidney protein uses the nutrition category unless a configured exception applies", () => {
+  const { definition, facts } = fixture();
+  definition.reportGuidance!.nutrition.find(row => row.riskCategoryId === "low")!.targets = {
+    energy: { min: 25, max: 30 }, protein: { min: 1, max: 1.2 }, fluids: { min: 30, max: 35 },
+  };
+  const renal = { ...facts, coMorbidityIds: [kidneyDisease], kidneyDiseaseTypeId: "ckd" as const };
+  const cases = [
+    { dialysisStatusId: "not_on_dialysis", min: 56, max: 67.2 }, // CKD stage is unavailable.
+    { dialysisStatusId: "peritoneal_dialysis", min: 56, max: 67.2 },
+    { dialysisStatusId: undefined, min: 56, max: 67.2 },
+    { dialysisStatusId: "haemodialysis", min: 67.2, max: 84 },
+  ] as const;
+  for (const { dialysisStatusId, min, max } of cases) {
+    const targets = matchedReportPacket(definition, { ...renal, dialysisStatusId }, "low", date, [], "approved_niq").approvedSections?.nutritionTargets;
+    expect(targets?.protein?.perDay).toEqual({ min, max });
+    expect(targets?.energy?.perDay).toEqual({ min: 1400, max: 1680 });
+    expect(targets).not.toHaveProperty("fluid");
+    expect(targets?.notes).toEqual([kidneyFluidNote]);
+  }
 });
 
 test("a newly diagnosed assessment can show a weight projection before treatment", () => {
