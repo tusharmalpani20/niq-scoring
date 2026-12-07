@@ -250,8 +250,7 @@ export function matchedReportPacket(definition: FinalAssessmentDefinition, facts
   const care = resolveCarePlanGuidance(definition, carePlanFacts);
   const useWorkbook = Boolean(definition.reportGuidance?.toxicityWorkbook?.rules.length);
   const sections = useWorkbook || reportFormat === "approved_niq"
-    ? buildApprovedReportSections(definition, facts, carePlanFacts, care.nutritionalStatus,
-      reportFormat === "approved_niq" ? care.products : undefined) : undefined;
+    ? buildApprovedReportSections(definition, facts, carePlanFacts, care, reportFormat === "approved_niq") : undefined;
   const approvedSections = reportFormat === "approved_niq" ? sections : undefined;
   const possibleToxicities = useWorkbook ? (sections?.drugClassRows ?? []).map(row => ({
     id: row.id, classId: row.classId ?? "all_cytotoxic", treatmentTypeId: row.treatmentTypeId,

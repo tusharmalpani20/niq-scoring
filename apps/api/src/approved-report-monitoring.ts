@@ -1,4 +1,7 @@
-import { approvedLine, type RuleRow, type SourceText } from "./approved-report-source-lines";
+import type { NutritionalStatus } from "@niq-scoring/contracts/care-plan-guidance";
+import type { MatchedCarePlan } from "@niq-scoring/contracts/care-plan-resolver";
+import { approvedLine, type SourceText } from "./approved-report-source-lines";
+import { drugClassMonitoringChecks, radiationMonitoring, type MonitoringRuleRow } from "./approved-report-treatment-monitoring";
 type Measurement = {
   id: string;
   parameter: string;
@@ -24,8 +27,11 @@ function sources(...items: (SourceText | undefined)[]) {
 }
 
 export function buildApprovedMonitoring(input: {
-  rows: readonly RuleRow[];
+  rows: readonly MonitoringRuleRow[];
   cycle: CycleGuide | undefined;
+  nutritionalStatus: NutritionalStatus | null;
+  treatmentGuidance: MatchedCarePlan["treatmentGuidance"];
+  beforeTreatment: boolean;
   supplementEntries: readonly { nutrient: string; action?: string | undefined }[] | undefined;
   currentWeightKg: number | undefined;
   dietaryIntake: string | undefined;
@@ -33,24 +39,43 @@ export function buildApprovedMonitoring(input: {
   swallowingDifficulty: boolean;
 }) {
   const { rows, cycle, supplementEntries, currentWeightKg, dietaryIntake, productsSelected, swallowingDifficulty } = input;
+  const supplementPlan: Step | undefined = productsSelected ? {
+    key: "oral", guidance: "See Supplements for the selected plan.", included: true, referenceIds: [],
+  } : undefined;
+  const baselines: Measurement[] = [];
+  if (currentWeightKg) baselines.push({ id: "weight", parameter: "Body weight", baseline: `${currentWeightKg} kg`, referenceIds: [] });
+  if (dietaryIntake) baselines.push({ id: "intake", parameter: "Dietary intake", baseline: dietaryIntake, referenceIds: [] });
+  if (input.beforeTreatment) return {
+    beforeTreatment: true as const, steps: supplementPlan ? [supplementPlan] : [], measurements: baselines, checklist: [],
+  };
   const find = (pattern: RegExp) => approvedLine(rows, "intervention", pattern);
   const reducedIntake = rows.filter(row => row.classId === null && /^reduced intake · weight loss$/iu.test(row.effect));
   const stagedCare = approvedLine(reducedIntake, "intervention",
     /^Stepwise: dietary counselling and an enriched diet, then medical nutrition, then enteral nutrition if oral intake remains inadequate\.$/iu);
-  const intakeTrigger = approvedLine(reducedIntake, "escalation", /^Intake below .+?: medical nutrition indicated\.$/iu);
-  const weightTrigger = approvedLine(reducedIntake, "escalation", /^Weight loss of .+ \(GLIM threshold\)\.$/iu);
+  const counselling = approvedLine(reducedIntake, "intervention", /^Provide (?:individualised )?dietary counselling\b/iu);
+  const nutrition = approvedLine(reducedIntake, "intervention",
+    /^(?:Initiate phase-specific nutritional supplementation|Provide appropriate phase-specific nutritional supplementation|Initiate intensive, individualised medical nutrition therapy)\b/iu);
+  const intakeTrigger = approvedLine(reducedIntake, "escalation",
+    /^(?:Energy )?intake below .+?: (?:medical nutrition indicated|escalate to medical nutrition therapy|consider escalation to medical nutrition team or the oncologists)\.$/iu);
+  const weightTrigger = approvedLine(reducedIntake, "escalation",
+    /^(?:Weight loss of .+ \(GLIM threshold\)\.|Unintentional weight loss of .+?: trigger nutritional reassessment\b.*)$/iu);
+  const enteral = approvedLine(reducedIntake, "escalation", /^Persistent .+: consider enteral nutrition\b/iu);
+  const radiation = radiationMonitoring(input.treatmentGuidance);
+  // Keep radiation conditions with their treatment when chemotherapy supplies its own ladder.
+  const oralGuidance = nutrition ?? (reducedIntake.length ? undefined : radiation.oral);
+  const enteralTrigger = enteral ?? (reducedIntake.length ? undefined : radiation.enteral);
   const steps: Step[] = [];
-  // The workbook sets a trigger for medical nutrition as a whole. The cart
-  // selection indicates a plan only and cannot establish an intake threshold.
-  if (stagedCare) steps.push({ key: "counselling", guidance: "Dietary counselling and an enriched diet.", referenceIds: stagedCare.referenceIds });
-  if (stagedCare || intakeTrigger || productsSelected) steps.push({
-    key: "oral", ...(stagedCare ? { guidance: "After dietary counselling and an enriched diet." }
-      : productsSelected ? { guidance: "See Supplements for the selected plan." } : {}),
+  if (counselling || stagedCare) steps.push({ key: "counselling", guidance: counselling?.text ?? "Dietary counselling and an enriched diet.",
+    referenceIds: sources(counselling, stagedCare) });
+  const oral = oralGuidance?.text ?? (stagedCare ? "After dietary counselling and an enriched diet." : supplementPlan?.guidance);
+  if (oral || intakeTrigger) steps.push({
+    key: "oral", ...(oral ? { guidance: oral } : {}),
     ...(intakeTrigger ? { trigger: intakeTrigger.text } : {}),
     ...(productsSelected ? { included: true } : {}),
-    referenceIds: sources(stagedCare, intakeTrigger),
+    referenceIds: sources(oralGuidance, stagedCare, intakeTrigger),
   });
-  if (stagedCare) steps.push({ key: "enteral", trigger: "If oral intake remains inadequate.", referenceIds: stagedCare.referenceIds });
+  if (enteralTrigger || stagedCare) steps.push({ key: "enteral", trigger: enteralTrigger?.text ?? "If oral intake remains inadequate.",
+    referenceIds: sources(enteralTrigger, stagedCare) });
 
   const eachCycle = find(/^Monitor dietary intake and body weight, with dietitian review during each treatment cycle\.$/iu);
   const morningWeight = find(/^Daily morning weight on the same scale\.$/iu);
@@ -110,8 +135,13 @@ export function buildApprovedMonitoring(input: {
   if (swallowingDifficulty && find(/^Serve warm, soft, moist foods if swallowing discomfort occurs\.$/iu)) {
     checklist.push({ id: "swallowing", label: "Review swallowing difficulty and confirm suitable food texture." });
   }
-  if (checklist.length || measurements.length || steps.length) {
-    return { steps, measurements, checklist: [...checklist, { id: "patient_handout", label: "Review the patient handout with the patient or caregiver." }] };
+  const treatmentChecks = [
+    ...drugClassMonitoringChecks(rows, input.nutritionalStatus, [stagedCare, counselling, oralGuidance, intakeTrigger, weightTrigger, enteral]),
+    ...radiation.treatmentChecks.map(check => ({ ...check,
+      escalations: check.escalations.filter(line => line !== enteralTrigger?.text) })),
+  ].filter(check => check.checks.length || check.escalations.length);
+  if (checklist.length || measurements.length || steps.length || treatmentChecks.length) {
+    checklist.push({ id: "patient_handout", label: "Review the patient handout with the patient or caregiver." });
   }
-  return undefined;
+  return { steps, measurements, treatmentChecks, checklist };
 }

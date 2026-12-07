@@ -382,7 +382,90 @@ test("Monitor shows each recorded baseline independently before treatment withou
   expect(monitoring({ current_weight_kg: 70, dietary_intake: "dietary_intake_normal" })?.measurements).toEqual([weight, intake]);
   expect(monitoring({ current_weight_kg: 70 })?.measurements).toEqual([weight]);
   expect(monitoring({ dietary_intake: "dietary_intake_normal" })?.measurements).toEqual([intake]);
-  expect(monitoring({})).toBeUndefined();
+  expect(monitoring({})).toEqual({ beforeTreatment: true, steps: [], measurements: [], checklist: [] });
+});
+
+test("before treatment Monitor keeps the supplement plan and ignores retained treatment rules", () => {
+  const { definition, facts } = fixture();
+  const report = matchedReportPacket(definition, {
+    ...facts, cancerTypeId: "cancer_1", treatmentStatusId: "treatment_status_newly_diagnosed",
+    assessmentAnswers: { ...facts.assessmentAnswers, dietary_intake: "dietary_intake_reduced" },
+  }, "moderate", date, [], "approved_niq");
+  expect(report.approvedSections?.monitoring).toMatchObject({ beforeTreatment: true, steps: [
+    { key: "oral", guidance: "See Supplements for the selected plan.", included: true },
+  ] });
+  expect(report.approvedSections?.monitoring?.measurements.map(row => row.id)).toEqual(["weight", "intake"]);
+  expect(report.approvedSections?.monitoring?.treatmentChecks).toBeUndefined();
+});
+
+test("Monitor uses only the selected drug class and nutrition status for treatment checks", () => {
+  const { definition, facts } = fixture();
+  const workbook = definition.reportGuidance!.toxicityWorkbook!;
+  const targeted = "current_cancer_treatment_targeted";
+  const classes = ["tyrosine_kinase_inhibitors", "cdk4_6_inhibitors"];
+  const rule = (row: number, classId: string, classLabel: string): (typeof workbook.rules)[number] => ({
+    ...workbook.rules[0]!, row, classId, classLabel, treatmentTypeId: targeted, effect: "Decreased appetite · weight loss",
+    variants: { ...workbook.rules[0]!.variants, moderately_nourished: {
+      intervention: "• Small, frequent meals.\n• Dietitian review each cycle.\n• In moderately malnourished: Weekly weight and intake review.\n• In well nourished: Monitor weight weekly.",
+      escalation: "• Report low intake to the oncology team.\n• Check specifically for cabozantinib toxicity.",
+      actionOwner: "ONCOLOGIST: Review persistent weight loss.\nDIETITIAN: Encourage adequate fluids and monitor weight and intake.", rationale: "", referenceIds: ["1"],
+    } },
+  });
+  workbook.rules.push(rule(51, classes[0]!, "Tyrosine kinase inhibitors"), rule(59, classes[1]!, "CDK4/6 inhibitors"));
+  const getMonitor = (drugClassIds: string[], treatmentTypeIds = [targeted]) => matchedReportPacket(definition, {
+    ...facts, drugClassIds, treatmentTypeIds, treatmentStatusId: "treatment_status_under_treatment",
+  }, "moderate", date, [], "approved_niq").approvedSections?.monitoring;
+  expect(getMonitor([classes[0]!])?.treatmentChecks).toEqual([{
+    id: "workbook_51", treatmentLabel: "Tyrosine kinase inhibitors", effect: "Decreased appetite · weight loss",
+    checks: ["Dietitian review each cycle.", "In moderately malnourished: Weekly weight and intake review.", "ONCOLOGIST: Review persistent weight loss.",
+      "DIETITIAN: Encourage adequate fluids and monitor weight and intake."],
+    escalations: ["Report low intake to the oncology team."], referenceIds: ["drug:1"],
+  }]);
+  expect(getMonitor([classes[0]!], ["current_cancer_treatment_immunotherapy"])?.treatmentChecks).toEqual([]);
+});
+
+test("Monitor uses the radiation guidance scoped to its matched nutrition category", () => {
+  const { definition, facts } = fixture();
+  const radiation = "current_cancer_treatment_radiation";
+  const redFlag = "Persistent vomiting: prompt medical assessment.";
+  const enteral = "If intake remains inadequate despite counselling, fortification and ONS, assess promptly for enteral nutrition.";
+  const oncology = definition.carePlanGuidance!.oncology;
+  oncology.radiotherapy = oncology.radiotherapy.map(row => ({ ...row, guidance: [
+    ...(row.nutritionalStatus === "moderately_nourished" ? ["• Provide regular meals and 2–3 snacks; fortify foods and add ONS if intake is insufficient."] : []),
+    "Monitoring and red-flag notes", `• Monitor weight and intake (${row.nutritionalStatus}).`,
+    ...(row.nutritionalStatus === "severely_malnourished" ? [`• ${enteral}`] : []), `• ${redFlag}`,
+  ].join("\n") }));
+  const getMonitor = (risk: string) => matchedReportPacket(definition, {
+    ...facts, treatmentTypeIds: [radiation], drugClassIds: [], treatmentStatusId: "treatment_status_under_treatment",
+  }, risk, date, [], "approved_niq").approvedSections?.monitoring;
+  expect(getMonitor("low")?.steps).toEqual([]);
+  expect(getMonitor("moderate")?.steps.map(step => step.key)).toEqual(["oral"]);
+  expect(getMonitor("high")?.steps).toMatchObject([{ key: "enteral", trigger: enteral }]);
+  expect(getMonitor("high")?.treatmentChecks).toMatchObject([{ treatmentLabel: "Radiation therapy",
+    checks: ["Monitor weight and intake (severely_malnourished)."], escalations: [redFlag] }]);
+});
+
+test("Monitor maps the updated chemotherapy wording by nutrition status", () => {
+  const { definition, facts } = fixture();
+  const workbook = definition.reportGuidance!.toxicityWorkbook!;
+  const nutrition = "Initiate phase-specific nutritional supplementation to improve energy and protein intake and support nutritional recovery.";
+  const counselling = "Provide individualised dietary counselling with emphasis on energy-dense, protein-rich meals and snacks.";
+  const intake = "Energy intake below 50% of requirements for more than 1 week, or 50–75% for more than 2 weeks: escalate to medical nutrition therapy.";
+  const enteral = "Persistent inability to meet nutritional requirements orally: consider enteral nutrition if oral nutritional support remains inadequate and the gastrointestinal tract is functional.";
+  const variant = (intervention: string, escalation: string) => ({ intervention, escalation, actionOwner: "", rationale: "", referenceIds: ["1"] });
+  workbook.rules.push({ ...workbook.rules[0]!, row: 99, classId: null, classLabel: "All cytotoxic classes", effect: "Reduced intake · weight loss",
+    variants: {
+      well_nourished: variant("• Provide dietary counselling with emphasis on adequate energy, protein and micronutrient intake.", ""),
+      moderately_nourished: variant(`• ${nutrition}\n• ${counselling}`, `• ${intake}\n• ${enteral}`),
+      severely_malnourished: variant("• Initiate intensive, individualised medical nutrition therapy to address nutritional deficits and prevent further weight and muscle loss.",
+        "• Persistent inadequate oral intake despite dietary counselling and nutritional supplementation: consider enteral nutrition if the gastrointestinal tract is functional."),
+    },
+  });
+  const getMonitor = (risk: string) => matchedReportPacket(definition, facts, risk, date, [], "approved_niq").approvedSections?.monitoring;
+  expect(getMonitor("low")?.steps.map(step => step.key)).toEqual(["counselling"]);
+  expect(getMonitor("moderate")?.steps).toMatchObject([{ key: "counselling", guidance: counselling },
+    { key: "oral", guidance: nutrition, trigger: intake }, { key: "enteral", trigger: enteral }]);
+  expect(getMonitor("high")?.steps.map(step => step.key)).toEqual(["oral", "enteral"]);
 });
 
 test("the approved EON phase map uses the selected cart and enabled treatment plans for its nutritional status", () => {
