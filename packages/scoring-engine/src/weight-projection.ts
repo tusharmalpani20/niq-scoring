@@ -17,9 +17,10 @@ export function evaluateWeightProjection(rule: WeightProjectionRule | undefined,
   appetiteId?: string | null;
 }): number | null {
   const { treatmentStatusId, tumourTypeId, appetiteId } = inputs;
-  const treatmentTypeIds = inputs.treatmentTypeIds ?? [];
-  // The assessment hides current treatment for newly diagnosed patients.
-  if (!rule || (!treatmentTypeIds.length && treatmentStatusId !== "treatment_status_newly_diagnosed")
+  const beforeTreatment = treatmentStatusId === "treatment_status_newly_diagnosed";
+  // Some earlier assessments retained planned choices after hiding current treatment.
+  const treatmentTypeIds = beforeTreatment ? [] : inputs.treatmentTypeIds ?? [];
+  if (!rule || (!beforeTreatment && !treatmentTypeIds.length)
     || treatmentTypeIds.some(id => !supportedTreatments.has(id))
     || !tumourTypeId || !supportedTumourTypes.has(tumourTypeId)
     || !appetiteId || !supportedAppetites.has(appetiteId)) return null;

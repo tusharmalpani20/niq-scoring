@@ -50,6 +50,15 @@ test("counts zero treatments for a newly diagnosed patient with a recorded tumou
   expect(evaluateWeightProjection(rule, { ...metastatic, appetiteId: "appetite_status_reduced" })).toBe(5);
   expect(evaluateWeightProjection(rule, { ...beforeTreatment, appetiteId: null })).toBeNull();
   expect(evaluateWeightProjection(rule, { ...beforeTreatment, tumourTypeId: null })).toBeNull();
-  expect(evaluateWeightProjection(rule, { ...beforeTreatment, treatmentTypeIds: ["current_cancer_treatment_other"] })).toBeNull();
   expect(evaluateWeightProjection(rule, { ...beforeTreatment, treatmentStatusId: "treatment_status_under_treatment" })).toBeNull();
+});
+
+test("treatments retained on newly diagnosed assessments do not count as active treatments", () => {
+  const beforeTreatment = {
+    ...baseline, treatmentStatusId: "treatment_status_newly_diagnosed",
+    treatmentTypeIds: ["current_cancer_treatment_chemotherapy", "current_cancer_treatment_radiation"],
+  };
+  expect(evaluateWeightProjection(rule, beforeTreatment)).toBe(0);
+  expect(evaluateWeightProjection(rule, { ...beforeTreatment, appetiteId: "appetite_status_reduced" })).toBe(2);
+  expect(evaluateWeightProjection(rule, { ...beforeTreatment, treatmentTypeIds: ["current_cancer_treatment_other"] })).toBe(0);
 });
