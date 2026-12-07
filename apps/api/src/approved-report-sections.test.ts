@@ -445,7 +445,7 @@ test("Monitor uses the radiation guidance scoped to its matched nutrition catego
     checks: ["Monitor weight and intake (severely_malnourished)."], escalations: [redFlag] }]);
 });
 
-test("Monitor includes the approved oncology evaluation during active treatment", () => {
+test("Monitor and interpretation use the updated chemotherapy wording by nutrition status", () => {
   const { definition, facts } = fixture();
   const workbook = definition.reportGuidance!.toxicityWorkbook!;
   const nutrition = "Initiate phase-specific nutritional supplementation to improve energy and protein intake and support nutritional recovery.";
@@ -477,15 +477,22 @@ test("Monitor includes the approved oncology evaluation during active treatment"
 
   const underTreatment = { ...facts, treatmentStatusId: "treatment_status_under_treatment" };
   for (const [id, check] of Object.entries(followUp)) {
+    const classification = { id, label: `${id} risk` };
     const packet = matchedReportPacket(definition, underTreatment, id, date, [], "approved_niq");
+    const evidence = reportEvidence(definition, underTreatment, classification, packet);
+    const findings = buildDeterministicReportFallback({ facts: underTreatment, classification, guidance: packet, evidence }).narrative.keyFindings;
+    expect(findings.text.replaceAll("**", "")).toEndWith(`Follow-up should include monitoring ${check}`);
+    expect(findings.evidenceIds).toContain("interpretation:follow-up:workbook_99");
     expect(packet.approvedSections?.monitoring?.treatmentChecks?.find(row => row.id === "workbook_99")?.checks)
       .toEqual([`Monitor ${check}`, oncologyReview]);
   }
   for (const treatmentStatusId of ["treatment_status_post_treatment", "treatment_status_palliative_care"]) {
     const inactive = { ...facts, treatmentStatusId };
+    const classification = { id: "low", label: "Low Risk" };
     const packet = matchedReportPacket(definition, inactive, classification.id, date, [], "approved_niq");
     expect(packet.approvedSections?.monitoring?.treatmentChecks?.find(row => row.id === "workbook_99")?.checks)
       .toEqual([`Monitor ${followUp.low}`]);
+    expect(reportEvidence(definition, inactive, classification, packet).some(row => row.id.startsWith("interpretation:follow-up:"))).toBe(false);
   }
 });
 

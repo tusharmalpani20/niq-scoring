@@ -202,7 +202,7 @@ patientPlan is a selective one-page patient handout. Use up to five distinct eve
     }
     const followUp = input.evidence.find(row => row.id.startsWith("interpretation:follow-up:"));
     if (followUp && !edits.keyFindings.evidenceIds.includes(followUp.id)) {
-      issues = ["End keyFindings with the supported nutrition follow-up, including its owner, timing and purpose. Cite the interpretation:follow-up evidence."];
+      issues = ["End keyFindings with the supported nutrition follow-up and any owner, timing or purpose stated in the interpretation:follow-up evidence. Cite that evidence."];
       continue;
     }
     const patientPlan = checkedPatientPlan(unreviewedPlan, input.baseline, input.evidence);

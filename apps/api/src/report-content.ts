@@ -422,12 +422,18 @@ export function reportEvidence(definition: FinalAssessmentDefinition, facts: Rep
     const rows = packet.approvedSections?.drugClassRows ?? [];
     const scheduledReview = rows.find(row => approvedLine([row], "intervention",
       /^Monitor dietary intake and body weight, with dietitian review during each treatment cycle\.$/iu));
-    const reducedIntakeReview = rows.find(row => row.classId === null && /^reduced intake · weight loss$/iu.test(row.effect)
-      && approvedLine([row], "intervention", /^In moderately malnourished: Active intervention from the start: enrichment, symptom control and dietitian review each cycle\.$/iu));
+    const reducedIntake = rows.find(row => row.classId === null && /^reduced intake · weight loss$/iu.test(row.effect));
+    const matchedFollowUp = reducedIntake && approvedLine([reducedIntake], "intervention",
+      /^Monitor (?:body )?weight\b[^\r\n]*\bdietary intake\b/iu);
     if (scheduledReview) evidence.push({ id: `interpretation:follow-up:${scheduledReview.id}`,
       text: "The dietitian should review food intake and weight each treatment cycle to check for any decline." });
-    else if (reducedIntakeReview) evidence.push({ id: `interpretation:follow-up:${reducedIntakeReview.id}`,
-      text: "The dietitian should review nutrition each treatment cycle to identify problems with food intake and guide symptom support." });
+    else if (reducedIntake && matchedFollowUp) evidence.push({ id: `interpretation:follow-up:${reducedIntake.id}`,
+      text: `Follow-up should include monitoring ${matchedFollowUp.text.replace(/^Monitor\s+/iu, "")}` });
+    else if (reducedIntake && approvedLine([reducedIntake], "intervention",
+      /^In moderately malnourished: Active intervention from the start: enrichment, symptom control and dietitian review each cycle\.$/iu)) {
+      evidence.push({ id: `interpretation:follow-up:${reducedIntake.id}`,
+        text: "The dietitian should review nutrition each treatment cycle to identify problems with food intake and guide symptom support." });
+    }
   }
   for (const rowId of new Set(facts.confirmedToxicityIds)) {
     const row = definition.reportGuidance?.toxicity.find(item => item.id === rowId);
