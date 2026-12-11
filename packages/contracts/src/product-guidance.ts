@@ -50,6 +50,16 @@ const dailyQuantitySchema = z.number().int().min(1).max(100);
 const productDescriptionSchema = z.string().trim().min(1).max(500);
 const productUnitSchema = z.string().trim().min(1).max(40);
 
+export const productPhaseMapDisplaySchema = z.object({
+  stage: productStageSchema,
+  arrow: z.enum(["show", "hide"]),
+  supplement: z.union([
+    z.object({ mode: z.literal("plan") }).strict(),
+    z.object({ mode: z.enum(["show", "hide"]), productName: productNameSchema }).strict(),
+  ]),
+}).strict();
+export type ProductPhaseMapDisplay = z.infer<typeof productPhaseMapDisplaySchema>;
+
 /** Keep workbook names and their earlier shorthands matched to the same product. */
 export function productIdentityName(name: string): string {
   const normalized = name.trim().toLocaleLowerCase();
@@ -188,6 +198,7 @@ export const productGuidanceSchema = z.object({
       kind: productNoteKindSchema,
       match: productNoteMatchSchema.optional(),
       action: productExceptionActionSchema.optional(),
+      phaseMapDisplay: productPhaseMapDisplaySchema.nullish(),
       label: z.string().trim().min(1).max(200),
       guidance: z.string().trim().max(12000),
       sourceText: editableText,
@@ -205,6 +216,39 @@ export const productGuidanceSchema = z.object({
 }).strict();
 
 export type ProductGuidance = z.infer<typeof productGuidanceSchema>;
+
+type PhaseMapException = Pick<ProductGuidance["notes"][number], "kind" | "match" | "action" | "phaseMapDisplay">;
+
+/** Preserve the approved display for historical versions without mutating their saved definitions. */
+export function effectiveProductPhaseMapDisplay(note: PhaseMapException): ProductPhaseMapDisplay | undefined {
+  if (note.phaseMapDisplay !== undefined) return note.phaseMapDisplay ?? undefined;
+  const match = note.match ?? (note.kind === "custom" ? undefined : defaultProductNoteMatch(note.kind));
+  const action = note.action ?? defaultProductExceptionAction(note.kind);
+  if (action?.type === "remove" && match?.fieldId === "cancer_type" && match.optionId === "cancer_6"
+    && productIdentityName(action.productName) === "nourish") {
+    return { stage: "pre_conditioning", arrow: "hide", supplement: { mode: "show", productName: "Es Fortitude Nourish" } };
+  }
+  if (action?.type === "replace" && productIdentityName(action.replacementProductName) === "invigour") {
+    if (match?.fieldId === "cancer_type" && match.optionId === "cancer_19" && productIdentityName(action.productName) === "protect") {
+      return { stage: "during_treatment", arrow: "hide", supplement: { mode: "show", productName: "Es Fortitude Protect" } };
+    }
+    if (match?.fieldId === "diet_preference" && match.optionId === "vegetarian" && productIdentityName(action.productName) === "liss wh") {
+      return { stage: "surgical", arrow: "hide", supplement: { mode: "hide", productName: "Liss WH" } };
+    }
+  }
+  if (note.kind === "surgery_done_liss" && action?.type === "use_plan" && action.stage === "surgical") {
+    return { stage: "surgical", arrow: "show", supplement: { mode: "plan" } };
+  }
+}
+
+/** Write the inherited settings into new drafts so they can be edited and published as rule data. */
+export function withProductPhaseMapDefaults(guidance: ProductGuidance): ProductGuidance {
+  return { ...guidance, notes: guidance.notes.map(note => {
+    if (note.phaseMapDisplay !== undefined) return note;
+    const phaseMapDisplay = effectiveProductPhaseMapDisplay(note);
+    return phaseMapDisplay ? { ...note, phaseMapDisplay } : note;
+  }) };
+}
 
 export type ProductPlan = ProductGuidance["plans"][number];
 

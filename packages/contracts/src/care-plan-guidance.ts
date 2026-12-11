@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ruleIdSchema } from "./rule-definition";
 import { oncologyGuidanceSchema, initialOncologyGuidance, nutritionalStatusSchema, type NutritionalStatus } from "./oncology-guidance-template";
 import { productGuidanceSchema, initialProductGuidance } from "./product-guidance-template";
+import { withProductPhaseMapDefaults } from "./product-guidance";
 import { cycleGuidanceSchema } from "./cycle-guidance";
 import { glimBmiRuleSchema } from "./glim-bmi";
 import { cachexiaRuleSchema } from "./cachexia";
@@ -65,7 +66,8 @@ export type CarePlanGuidance = z.infer<typeof carePlanGuidanceSchema>;
 
 /** Fixed defaults apply on draft edits; published definitions retain their saved policies. */
 export function withCurrentCarePlanDefaults(guidance: CarePlanGuidance): CarePlanGuidance {
-  return { ...guidance, preConditioningStartPolicy: "relative_guidance", surgicalOverlapPolicy: "surgical_priority" };
+  return { ...guidance, preConditioningStartPolicy: "relative_guidance", surgicalOverlapPolicy: "surgical_priority",
+    products: withProductPhaseMapDefaults(guidance.products) };
 }
 
 /** Defaults refer to stable risk IDs; renaming a category does not change its mapping. */

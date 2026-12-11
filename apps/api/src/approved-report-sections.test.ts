@@ -562,6 +562,8 @@ test("the approved EON phase map uses the selected cart and enabled treatment pl
 
 test("the EON phase map displays Nourish for the pancreatic exception and the marker returns during treatment", () => {
   const { definition, facts } = fixture();
+  const exception = definition.carePlanGuidance!.products.notes.find(row => row.kind === "pancreatic_nourish_exclusion")!;
+  delete exception.phaseMapDisplay;
   const assessment = { ...facts, cancerTypeId: "cancer_6", treatmentStatusId: "treatment_status_newly_diagnosed" };
   const packet = (recorded = assessment) => matchedReportPacket(definition, recorded, "moderate", date, [], "approved_niq");
   const before = packet();
@@ -581,8 +583,34 @@ test("the EON phase map displays Nourish for the pancreatic exception and the ma
     ]);
     expect(approvedSections?.productPhaseMap?.phases[0]).not.toHaveProperty("duration");
   }
-  definition.carePlanGuidance!.products.notes.find(row => row.kind === "pancreatic_nourish_exclusion")!.enabled = false;
+  exception.enabled = false;
   expect(packet().approvedSections?.productPhaseMap?.phases[0]).not.toHaveProperty("hideCurrentMarker");
+});
+
+test("saved phase-map display overrides the inherited arrow and supplement settings without changing the plan", () => {
+  const { definition, facts } = fixture();
+  const assessment = { ...facts, cancerTypeId: "cancer_6", treatmentStatusId: "treatment_status_newly_diagnosed" };
+  const exception = definition.carePlanGuidance!.products.notes.find(row => row.kind === "pancreatic_nourish_exclusion")!;
+  const report = () => matchedReportPacket(definition, assessment, "moderate", date, [], "approved_niq");
+  const approved = report();
+  exception.phaseMapDisplay = { stage: "pre_conditioning", arrow: "show", supplement: { mode: "hide", productName: "Es Fortitude Nourish" } };
+  const changed = report();
+  expect(changed.carePlan.products.plans).toEqual(approved.carePlan.products.plans);
+  expect(changed.approvedSections?.productPhaseMap?.phases[0]).toMatchObject({ stage: "pre_conditioning", products: [] });
+  expect(changed.approvedSections?.productPhaseMap?.phases[0]).not.toHaveProperty("hideCurrentMarker");
+  exception.phaseMapDisplay = null;
+  expect(report().approvedSections?.productPhaseMap?.phases[0]).toEqual(changed.approvedSections?.productPhaseMap?.phases[0]);
+});
+
+test("a supplement explicitly shown in a phase can also appear in the shared band", () => {
+  const { definition, facts } = fixture();
+  const exception = definition.carePlanGuidance!.products.notes.find(row => row.kind === "pancreatic_nourish_exclusion")!;
+  exception.phaseMapDisplay = { stage: "pre_conditioning", arrow: "hide", supplement: { mode: "show", productName: "Es-Invigour" } };
+  const assessment = { ...facts, cancerTypeId: "cancer_6", treatmentStatusId: "treatment_status_newly_diagnosed" };
+  const map = matchedReportPacket(definition, assessment, "moderate", date, [], "approved_niq").approvedSections?.productPhaseMap;
+  expect(map?.commonProducts).toEqual(["Es-Invigour"]);
+  expect(map?.phases[0]).toMatchObject({ stage: "pre_conditioning", products: ["Es-Invigour"], hideCurrentMarker: true });
+  expect(map?.phases[1]?.products).toEqual(["Es Fortitude Protect"]);
 });
 
 test("the EON phase map displays Protect for the leukaemia exception while the prescription uses Invigour", () => {
@@ -630,8 +658,8 @@ test("surgical phase maps only add Liss WH when it is in the matched prescriptio
     ],
   };
   expect(vegetarian.approvedSections?.productPhaseMap).toMatchObject(treatmentMap);
-  expect(vegetarian.approvedSections?.productPhaseMap).not.toHaveProperty("surgicalProduct");
-  expect(nonVegetarian.approvedSections?.productPhaseMap).toMatchObject({ ...treatmentMap, surgicalProduct: "Liss WH" });
+  expect(vegetarian.approvedSections?.productPhaseMap).toMatchObject({ ...treatmentMap, surgicalProducts: [], showSurgicalMarker: false });
+  expect(nonVegetarian.approvedSections?.productPhaseMap).toMatchObject({ ...treatmentMap, surgicalProducts: ["Liss WH"], showSurgicalMarker: true });
   expect(vegetarian.carePlan.products.plans[0]?.duration).toBe(nonVegetarian.carePlan.products.plans[0]?.duration);
 });
 

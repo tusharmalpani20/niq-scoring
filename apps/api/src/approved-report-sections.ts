@@ -2,7 +2,7 @@ import { evaluateGlimBmi, type NutritionalStatus } from "@niq-scoring/contracts/
 import { resolveCarePlanGuidance, type CarePlanFacts, type MatchedCarePlan } from "@niq-scoring/contracts/care-plan-resolver";
 import { hasRecordedCancerType } from "@niq-scoring/contracts/cancer-type-ids";
 import { kidneyProteinRules, type FinalAssessmentDefinition } from "@niq-scoring/contracts/final-assessment";
-import { defaultProductNoteMatch, productIdentityName, productPlanItems, type ProductPlan } from "@niq-scoring/contracts/product-guidance";
+import { effectiveProductPhaseMapDisplay, productIdentityName, productPlanItems, type ProductPhaseMapDisplay, type ProductPlan } from "@niq-scoring/contracts/product-guidance";
 import { toxicityWorkbookRiskDots } from "@niq-scoring/contracts/toxicity-workbook";
 import { evaluateCachexia } from "@niq-scoring/scoring-engine/cachexia";
 import { evaluateWeightProjection } from "@niq-scoring/scoring-engine/weight-projection";
@@ -228,30 +228,31 @@ function nutritionTargets(definition: FinalAssessmentDefinition, facts: Facts, r
 
 const treatmentProductStages = ["pre_conditioning", "during_treatment", "post_treatment"] as const;
 
-// The workbook's display notes apply only when the corresponding prescription exception matched.
-const phaseMapExceptions = {
-  pre_conditioning: { fieldId: "cancer_type", optionId: "cancer_6", action: "remove", product: "nourish", label: "Es Fortitude Nourish" },
-  during_treatment: { fieldId: "cancer_type", optionId: "cancer_19", action: "replace", product: "protect", label: "Es Fortitude Protect" },
-  surgical: { fieldId: "diet_preference", optionId: "vegetarian", action: "replace", product: "liss wh", label: undefined },
-} as const;
-
 function phaseProductNames(plan: ProductPlan) {
   const items = productPlanItems(plan);
   const names = items.length ? items.map(item => item.productName) : plan.productNames ?? [];
   return new Map(names.map(name => [productIdentityName(name), name]));
 }
 
-function phaseMapException(stage: ProductPlan["stage"], notes: MatchedCarePlan["products"]["notes"], names: Map<string, string>) {
-  if (stage === "post_treatment") return undefined;
-  const display = phaseMapExceptions[stage];
-  if (names.has(display.product)) return undefined;
-  return notes.some(note => {
-    const match = note.match ?? (note.kind === "custom" ? undefined : defaultProductNoteMatch(note.kind));
-    const action = note.action;
-    return match?.fieldId === display.fieldId && match.optionId === display.optionId
-      && action?.type === display.action && productIdentityName(action.productName) === display.product
-      && (action.type !== "replace" || productIdentityName(action.replacementProductName) === "invigour");
-  }) ? display : undefined;
+function phaseMapSettings(stage: ProductPlan["stage"], notes: MatchedCarePlan["products"]["notes"]) {
+  return notes.map(effectiveProductPhaseMapDisplay).filter((display): display is ProductPhaseMapDisplay => display?.stage === stage);
+}
+
+function phaseDisplayNames(prescribed: Map<string, string>, settings: ProductPhaseMapDisplay[]) {
+  const names = new Map(prescribed);
+  const explicitlyShown = new Set<string>();
+  for (const { supplement } of settings) {
+    if (supplement.mode === "show") {
+      const key = productIdentityName(supplement.productName);
+      names.set(key, supplement.productName);
+      explicitlyShown.add(key);
+    }
+  }
+  // If overlapping exceptions differ, respect any instruction to hide the product.
+  for (const { supplement } of settings) {
+    if (supplement.mode === "hide") names.delete(productIdentityName(supplement.productName));
+  }
+  return { names, explicitlyShown };
 }
 
 function productPhaseMapDisplay(definition: FinalAssessmentDefinition, facts: CarePlanFacts, selection: MatchedCarePlan["products"] | undefined) {
@@ -261,32 +262,39 @@ function productPhaseMapDisplay(definition: FinalAssessmentDefinition, facts: Ca
 
   const selectedNames = phaseProductNames(selected);
   const surgical = selected.stage === "surgical";
-  const surgicalProduct = surgical ? selectedNames.get("liss wh") : undefined;
-  if (surgical && !surgicalProduct && !phaseMapException("surgical", selection.notes, selectedNames)) return {};
+  const surgicalSettings = surgical ? phaseMapSettings("surgical", selection.notes) : [];
+  if (surgical && !surgicalSettings.length) return {};
 
   const phasePlans = treatmentProductStages.flatMap(stage => {
     const phase = stage === selected.stage ? selection : resolveCarePlanGuidance(definition, facts, stage).products;
     const plan = phase.plans[0];
     if (!plan) return [];
-    const names = phaseProductNames(plan);
-    return names.size ? [{ stage, names, duration: plan.duration.trim(), exception: phaseMapException(stage, phase.notes, names) }] : [];
+    const prescribed = phaseProductNames(plan);
+    if (!prescribed.size) return [];
+    const settings = phaseMapSettings(stage, phase.notes);
+    const display = phaseDisplayNames(prescribed, settings);
+    const displayOnlyName = [...display.names.keys()].some(key => !prescribed.has(key));
+    return [{ stage, prescribed, ...display, duration: displayOnlyName ? "" : plan.duration.trim(), hideArrow: settings.some(setting => setting.arrow === "hide") }];
   });
   // A shared band represents all three phases, including any adjustment made
   // to a selected treatment phase. A surgical plan is a separate course.
   const common = phasePlans.length === treatmentProductStages.length
-    ? [...(surgical ? phasePlans[0]!.names : selectedNames)].filter(([key]) => phasePlans.every(phase => phase.names.has(key))) : [];
+    ? [...(surgical ? phasePlans[0]!.names : selectedNames)].filter(([key]) =>
+      phasePlans.every(phase => phase.prescribed.has(key) && phase.names.has(key))) : [];
   const commonIds = new Set(common.map(([key]) => key));
-  const phases = phasePlans.map(({ stage, names, duration, exception }) => ({
-    stage, products: [...names].filter(([key]) => !commonIds.has(key)).map(([, name]) => name)
-      .concat(exception?.label ? [exception.label] : []),
-    ...(exception ? { hideCurrentMarker: true as const } : {}),
-    ...(duration && !exception ? { duration } : {}),
+  const phaseNames = ({ names, explicitlyShown }: ReturnType<typeof phaseDisplayNames>) =>
+    [...names].filter(([key]) => explicitlyShown.has(key) || !commonIds.has(key)).map(([, name]) => name);
+  const phases = phasePlans.map(phase => ({
+    stage: phase.stage, products: phaseNames(phase),
+    ...(phase.hideArrow ? { hideCurrentMarker: true as const } : {}),
+    ...(phase.duration ? { duration: phase.duration } : {}),
   }));
+  const surgicalProducts = surgical ? phaseNames(phaseDisplayNames(selectedNames, surgicalSettings)) : [];
   return {
     productPhaseMap: {
       commonProducts: common.map(([, name]) => name),
       phases: phases.length ? phases : treatmentProductStages.map(stage => ({ stage, products: [] })),
-      ...(surgicalProduct ? { surgicalProduct } : {}),
+      ...(surgical ? { surgicalProducts, showSurgicalMarker: surgicalSettings.every(setting => setting.arrow === "show") } : {}),
     },
   };
 }
