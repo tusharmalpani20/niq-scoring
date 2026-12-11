@@ -101,6 +101,64 @@ test("the workbook's fixed vegetarian quantity is editable", async ({ page }) =>
     matchSourceQuantity: false, replacementQuantityPerDay: 3, unit: "sachet" });
 });
 
+test("phase map display saves with the exception and can be turned off independently", async ({ page }) => {
+  const state = await mockFinalConsole(page);
+  await startFinalDraft(page);
+  const openExceptions = async () => {
+    await page.getByRole("tab", { name: "Care plan rules", exact: true }).click();
+    await page.getByRole("button", { name: "Product exceptions 6", exact: true }).click();
+  };
+  const storedException = () => state.getRecord()?.definition.carePlanGuidance?.products.notes
+    .find(row => row.kind === "vegetarian_liss_substitution");
+  const savedAction = structuredClone(storedException()?.action);
+  await openExceptions();
+  await page.getByRole("button", { name: "Edit Vegetarian diet" }).click();
+  const editor = page.getByRole("dialog");
+  const customize = editor.getByRole("checkbox", { name: "Customize the phase map" });
+  const phase = editor.getByRole("combobox", { name: "Phase", exact: true });
+  const arrow = editor.getByRole("combobox", { name: "Current phase arrow" });
+  const names = editor.getByRole("combobox", { name: "Supplement names" });
+  const supplement = editor.getByRole("combobox", { name: "Phase map supplement" });
+  await expect(customize).toBeChecked();
+  await expect(phase).toHaveText("After surgery");
+  await expect(arrow).toHaveText("Hide arrow");
+
+  await phase.click();
+  await page.getByRole("option", { name: "During treatment" }).click();
+  await expect(phase).toHaveText("During treatment");
+  await phase.click();
+  await page.getByRole("option", { name: "After surgery" }).click();
+  await names.click();
+  await page.getByRole("option", { name: "Use prescribed names" }).click();
+  await names.click();
+  await page.getByRole("option", { name: "Show a supplement" }).click();
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor.getByRole("alert")).toContainText("Choose a supplement from the shared Products list for the phase map.");
+  await supplement.click();
+  await page.getByRole("option", { name: "Liss WH", exact: true }).click();
+  await arrow.click();
+  await page.getByRole("option", { name: "Show arrow", exact: true }).click();
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(page.getByText("Draft saved.", { exact: true })).toBeVisible();
+  expect(storedException()?.phaseMapDisplay).toEqual({ stage: "surgical", arrow: "show", supplement: { mode: "show", productName: "Liss WH" } });
+  expect(storedException()?.action).toEqual(savedAction);
+  await expect(page.getByText("Phase map · After surgery · Arrow shown · Show Liss WH", { exact: true })).toBeVisible();
+
+  await page.reload();
+  await openExceptions();
+  await page.getByRole("button", { name: "Edit Vegetarian diet" }).click();
+  await expect(arrow).toHaveText("Show arrow");
+  await expect(supplement).toHaveText("Liss WH");
+  await customize.uncheck();
+  await expect(arrow).toHaveCount(0);
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(page.getByText("Draft saved.", { exact: true })).toBeVisible();
+  expect(storedException()?.phaseMapDisplay).toBeNull();
+  expect(storedException()?.action).toEqual(savedAction);
+});
+
 test("a new exception saves an assessment match and exact product change", async ({ page }) => {
   const state = await mockFinalConsole(page);
   await startFinalDraft(page);

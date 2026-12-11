@@ -10,7 +10,7 @@ import { CycleGuidanceEditor } from "./CycleGuidanceEditor";
 import { GlimBmiRuleEditor } from "./GlimBmiRuleEditor";
 import { CachexiaRuleEditor } from "./CachexiaRuleEditor";
 import { WeightProjectionRuleEditor } from "./WeightProjectionRuleEditor";
-import { ProductExceptionEditor, conflictingException, exceptionMatch, exceptionOptions, exceptionPreview, validateException } from "./ProductExceptionEditor";
+import { ProductExceptionEditor, conflictingException, exceptionMatch, exceptionOptions, exceptionPhaseMapPreview, exceptionPreview, validateException } from "./ProductExceptionEditor";
 import { request, message } from "../api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -224,7 +224,20 @@ export function CarePlanGuidanceEditor({ definition, disabled, onChange }: Props
       onChange={otherSupplements => update({ ...guidance, otherSupplements })} /> : <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-medium">{title}</h3><p className="text-sm text-muted-foreground">{section === "radiotherapy" ? "Nutrition guidance matched with the selected treatment and nutritional status." : section === "plans" ? "One plan per treatment stage and nutritional status." : section === "notes" ? "Conditional product exceptions applied only when the related patient fact is known." : "Editable guidance matched with confirmed assessment facts."}</p></div><Button type="button" disabled={disabled || rows.length >= 100 || (section === "radiotherapy" && !treatments.length)} onClick={() => start(section)}><Plus className="size-4" aria-hidden="true" /> Add rule</Button></div>
       <label className="relative block"><Search className="pointer-events-none absolute left-3 top-3 size-4 text-muted-foreground" aria-hidden="true" /><Input className="pl-9" aria-label={`Search ${title}`} placeholder="Search rules…" value={query} onChange={event => setQuery(event.target.value)} /></label>
-      <div className="divide-y overflow-hidden rounded-lg border">{filtered.map(row => <div key={row.id} className="flex min-w-0 items-start justify-between gap-3 p-3 even:bg-muted/20"><div className="min-w-0"><p className="font-medium">{summary(row)}{!row.enabled && <span className="ml-2 text-xs font-normal text-muted-foreground">Disabled</span>}</p><p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{detail(row)}</p></div><div className="flex shrink-0 gap-1"><Button type="button" variant="ghost" size="icon" aria-label={`Edit ${summary(row)}`} disabled={disabled} onClick={() => start(section, row)}><Pencil className="size-4" /></Button><Button type="button" variant="ghost" size="icon" className="text-destructive" aria-label={`Delete ${summary(row)}`} disabled={disabled} onClick={() => setDeleting({ kind: section, id: row.id })}><Trash2 className="size-4" /></Button></div></div>)}{!filtered.length && <p className="p-5 text-sm text-muted-foreground">{rows.length ? "No rules match your search." : "No rules in this section."}</p>}</div>
+      <div className="divide-y overflow-hidden rounded-lg border">{filtered.map(row => {
+        const phaseMap = "kind" in row ? exceptionPhaseMapPreview(row) : undefined;
+        return <div key={row.id} className="flex min-w-0 items-start justify-between gap-3 p-3 even:bg-muted/20">
+          <div className="min-w-0">
+            <p className="font-medium">{summary(row)}{!row.enabled && <span className="ml-2 text-xs font-normal text-muted-foreground">Disabled</span>}</p>
+            <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{detail(row)}</p>
+            {phaseMap && <p className="mt-1 text-sm text-muted-foreground">{phaseMap}</p>}
+          </div>
+          <div className="flex shrink-0 gap-1">
+            <Button type="button" variant="ghost" size="icon" aria-label={`Edit ${summary(row)}`} disabled={disabled} onClick={() => start(section, row)}><Pencil className="size-4" /></Button>
+            <Button type="button" variant="ghost" size="icon" className="text-destructive" aria-label={`Delete ${summary(row)}`} disabled={disabled} onClick={() => setDeleting({ kind: section, id: row.id })}><Trash2 className="size-4" /></Button>
+          </div>
+        </div>;
+      })}{!filtered.length && <p className="p-5 text-sm text-muted-foreground">{rows.length ? "No rules match your search." : "No rules in this section."}</p>}</div>
     </div>}
     <p className="text-xs text-muted-foreground">Changes stay in this draft until you select Save draft below.</p>
     <Dialog open={editing !== null} onOpenChange={open => { if (!open) requestClose(); }}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{editing?.isNew ? "Add" : "Edit"} {editing ? tabs.find(([key]) => key === editing.kind)?.[1].toLowerCase() : "rule"}</DialogTitle><DialogDescription>Configure the guidance used by this rule version.</DialogDescription></DialogHeader>{editing && <div className="space-y-4">

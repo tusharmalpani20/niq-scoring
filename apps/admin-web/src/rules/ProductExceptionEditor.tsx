@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import type { ProductExceptionAction, ProductGuidance, ProductNoteMatch, ProductStage } from "@niq-scoring/contracts/product-guidance";
-import { defaultProductExceptionAction, defaultProductNoteMatch, productIdentityName } from "@niq-scoring/contracts/product-guidance";
+import type { ProductExceptionAction, ProductGuidance, ProductNoteMatch, ProductPhaseMapDisplay, ProductStage } from "@niq-scoring/contracts/product-guidance";
+import { defaultProductExceptionAction, defaultProductNoteMatch, effectiveProductPhaseMapDisplay, productIdentityName } from "@niq-scoring/contracts/product-guidance";
 import { cancerTypeOptions } from "./application-cancer-options";
 import { Input } from "../components/ui/input";
 import { NativeSelect } from "../components/ui/native-select";
@@ -95,6 +95,15 @@ export function exceptionPreview(row: Exception, surgeryOptions: Option[]): stri
   return `When ${when}, ${result}.`;
 }
 
+export function exceptionPhaseMapPreview(row: Exception): string | undefined {
+  const display = effectiveProductPhaseMapDisplay(row);
+  if (!display) return undefined;
+  const phase = stageOptions.find(stage => stage.id === display.stage)?.label ?? display.stage;
+  const names = display.supplement.mode === "plan" ? "Prescribed names"
+    : `${display.supplement.mode === "show" ? "Show" : "Hide"} ${display.supplement.productName}`;
+  return `Phase map · ${phase} · ${display.arrow === "show" ? "Arrow shown" : "Arrow hidden"} · ${names}`;
+}
+
 export function validateException(row: Exception, catalog: CatalogProduct[], surgeryOptions: Option[]): string | null {
   const match = exceptionMatch(row);
   const action = exceptionAction(row);
@@ -117,6 +126,9 @@ export function validateException(row: Exception, catalog: CatalogProduct[], sur
   }
   if ((action.type === "recommend" || action.type === "replace") && (action.description?.length ?? 0) > 500) return "Keep the product description under 500 characters.";
   if (action.type === "delay" && (match.fieldId !== "cancer_surgical_status" || match.optionId !== "cancer_surgical_status_planned")) return "Delay until surgery requires Cancer surgical status → Planned.";
+  const display = row.phaseMapDisplay;
+  if (display && display.supplement.mode !== "plan" && (!display.supplement.productName.trim()
+      || (catalog.length && !known(display.supplement.productName)))) return "Choose a supplement from the shared Products list for the phase map.";
   if (row.kind !== "custom" && !row.guidance.trim()) return "Add an explanation for this existing rule.";
   return null;
 }
@@ -154,10 +166,15 @@ export function ProductExceptionEditor({ row, catalog, catalogError, onRetry, su
 }) {
   const match = exceptionMatch(row);
   const action = exceptionAction(row);
+  const display = effectiveProductPhaseMapDisplay(row);
+  const supplement = display?.supplement;
   const conflict = conflictingException(row, others);
   const patch = (change: Partial<Exception>) => onChange({ ...row, ...change });
   const updateAction = (next: ProductExceptionAction) => patch({ action: next, guidance: action?.type !== next.type ? "" : row.guidance });
   const options = exceptionOptions(match.fieldId, surgeryOptions);
+  const startDisplay = () => patch({ phaseMapDisplay: effectiveProductPhaseMapDisplay({ ...row, phaseMapDisplay: undefined }) ?? {
+    stage: action?.type === "use_plan" ? action.stage : "pre_conditioning", arrow: "show", supplement: { mode: "plan" },
+  } });
   return <div className="space-y-4">
     <Field label="Rule name"><Input value={row.label} maxLength={200} onChange={event => patch({ label: event.target.value })} /></Field>
     <section className="space-y-3 rounded-lg border p-3" aria-label="When this rule applies">
@@ -189,6 +206,37 @@ export function ProductExceptionEditor({ row, catalog, catalogError, onRetry, su
       {action?.type === "remove" && <p className="text-xs text-muted-foreground">The product will be removed from the selected plan when this rule matches.</p>}
       {action?.type === "delay" && <p className="text-xs text-muted-foreground">Use Cancer surgical status → Planned and a surgery window above. Start the product only after surgery has taken place.</p>}
       {action?.type === "use_plan" && <Field label="Plan to use"><NativeSelect value={action.stage} onChange={event => updateAction({ ...action, stage: event.target.value as ProductStage })}>{stageOptions.map(stage => <option key={stage.id} value={stage.id}>{stage.label}</option>)}</NativeSelect></Field>}
+    </section>
+    <section className="space-y-3 rounded-lg border p-3" aria-label="EON phase map display">
+      <h3 className="font-medium">EON phase map display</h3>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" className="size-4 accent-primary" checked={!!display}
+          onChange={event => event.target.checked ? startDisplay() : patch({ phaseMapDisplay: null })} />
+        Customize the phase map
+      </label>
+      {display && <>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Phase"><NativeSelect value={display.stage}
+            onChange={event => patch({ phaseMapDisplay: { ...display, stage: event.target.value as ProductStage } })}>
+            {stageOptions.map(stage => <option key={stage.id} value={stage.id}>{stage.label}</option>)}
+          </NativeSelect></Field>
+          <Field label="Current phase arrow"><NativeSelect value={display.arrow}
+            onChange={event => patch({ phaseMapDisplay: { ...display, arrow: event.target.value as ProductPhaseMapDisplay["arrow"] } })}>
+            <option value="show">Show arrow</option><option value="hide">Hide arrow</option>
+          </NativeSelect></Field>
+        </div>
+        <Field label="Supplement names"><NativeSelect value={display.supplement.mode} onChange={event => {
+          const mode = event.target.value as ProductPhaseMapDisplay["supplement"]["mode"];
+          const nextSupplement: ProductPhaseMapDisplay["supplement"] = mode === "plan" ? { mode }
+            : { mode, productName: display.supplement.mode === "plan" ? "" : display.supplement.productName };
+          patch({ phaseMapDisplay: { ...display, supplement: nextSupplement } });
+        }}>
+          <option value="plan">Use prescribed names</option><option value="show">Show a supplement</option><option value="hide">Hide a supplement</option>
+        </NativeSelect></Field>
+        {supplement && supplement.mode !== "plan" && <ProductSelect label="Phase map supplement" value={supplement.productName}
+          catalog={catalog} onChange={productName => patch({ phaseMapDisplay: { ...display, supplement: { ...supplement, productName } } })} />}
+        <p className="text-xs text-muted-foreground">These settings apply to the PDF phase map when this exception matches the selected phase.</p>
+      </>}
     </section>
     <Field label="Additional explanation (optional)"><Textarea rows={3} value={row.guidance} onChange={event => patch({ guidance: event.target.value })} /></Field>
     <div className="rounded-lg bg-muted/50 p-3 text-sm"><p className="font-medium">Rule preview</p><p className="mt-1">{exceptionPreview(row, surgeryOptions)}</p>{row.guidance.trim() && <p className="mt-1 text-muted-foreground">{row.guidance.trim()}</p>}</div>
