@@ -553,8 +553,6 @@ test("the approved EON phase map uses the selected cart and enabled treatment pl
       { stage: "post_treatment", products: ["Es Fortitude Recover"], duration: "365 days or more after treatment" },
     ],
   });
-  const pancreatic = packet({ ...assessment, cancerTypeId: "cancer_6" }).approvedSections?.productPhaseMap;
-  expect(pancreatic?.phases[0]?.products).toEqual([]);
   expect(packet({ ...assessment, drugClassIds: ["other"] }).approvedSections?.productPhaseMap).toBeUndefined();
   definition.carePlanGuidance!.products.plans.find(row => row.stage === "post_treatment" && row.nutritionalStatus === "moderately_nourished")!.enabled = false;
   const partial = packet().approvedSections?.productPhaseMap;
@@ -562,21 +560,32 @@ test("the approved EON phase map uses the selected cart and enabled treatment pl
   expect(partial?.phases.map(row => row.stage)).toEqual(["pre_conditioning", "during_treatment"]);
 });
 
-test("the EON phase map applies the pancreatic exclusion before treatment when the active plan is during treatment", () => {
+test("the EON phase map displays Nourish for the pancreatic exception and the marker returns during treatment", () => {
   const { definition, facts } = fixture();
-  const assessment = { ...facts, cancerTypeId: "cancer_6", treatmentStatusId: "treatment_status_under_treatment" };
-  const packet = matchedReportPacket(definition, assessment, "moderate", date, [], "approved_niq");
-  expect(packet.carePlan.products.plans[0]).toMatchObject({ stage: "during_treatment", items: [
+  const assessment = { ...facts, cancerTypeId: "cancer_6", treatmentStatusId: "treatment_status_newly_diagnosed" };
+  const packet = (recorded = assessment) => matchedReportPacket(definition, recorded, "moderate", date, [], "approved_niq");
+  const before = packet();
+  expect(before.carePlan.products.plans[0]).toMatchObject({ stage: "pre_conditioning", items: [
+    { productName: "Es-Invigour", quantityPerDay: 1 },
+  ] });
+  const during = packet({ ...assessment, treatmentStatusId: "treatment_status_under_treatment" });
+  expect(during.carePlan.products.plans[0]).toMatchObject({ stage: "during_treatment", items: [
     { productName: "Es-Invigour", quantityPerDay: 1 }, { productName: "Es Fortitude Protect", quantityPerDay: 2 },
   ] });
-  const map = packet.approvedSections?.productPhaseMap;
-  expect(map?.commonProducts).toEqual(["Es-Invigour"]);
-  expect(map?.phases.map(({ stage, products }) => [stage, products])).toEqual([
-    ["pre_conditioning", []], ["during_treatment", ["Es Fortitude Protect"]], ["post_treatment", ["Es Fortitude Recover"]],
-  ]);
+  for (const { approvedSections } of [before, during]) {
+    expect(approvedSections?.productPhaseMap?.commonProducts).toEqual(["Es-Invigour"]);
+    expect(approvedSections?.productPhaseMap?.phases.map(phase => [phase.stage, phase.products, "hideCurrentMarker" in phase])).toEqual([
+      ["pre_conditioning", ["Es Fortitude Nourish"], true],
+      ["during_treatment", ["Es Fortitude Protect"], false],
+      ["post_treatment", ["Es Fortitude Recover"], false],
+    ]);
+    expect(approvedSections?.productPhaseMap?.phases[0]).not.toHaveProperty("duration");
+  }
+  definition.carePlanGuidance!.products.notes.find(row => row.kind === "pancreatic_nourish_exclusion")!.enabled = false;
+  expect(packet().approvedSections?.productPhaseMap?.phases[0]).not.toHaveProperty("hideCurrentMarker");
 });
 
-test("the EON phase map applies the leukaemia exclusion during treatment before a treatment has been selected", () => {
+test("the EON phase map displays Protect for the leukaemia exception while the prescription uses Invigour", () => {
   const { definition, facts } = fixture();
   const assessment = { ...facts, cancerTypeId: "cancer_19", treatmentStatusId: "treatment_status_newly_diagnosed",
     treatmentTypeIds: [], drugClassIds: [] };
@@ -584,11 +593,46 @@ test("the EON phase map applies the leukaemia exclusion during treatment before 
   expect(packet.carePlan.products.plans[0]).toMatchObject({ stage: "pre_conditioning", items: [
     { productName: "Es-Invigour", quantityPerDay: 1 }, { productName: "Es Fortitude Nourish", quantityPerDay: 2 },
   ] });
-  const map = packet.approvedSections?.productPhaseMap;
-  expect(map?.commonProducts).toEqual(["Es-Invigour"]);
-  expect(map?.phases.map(({ stage, products }) => [stage, products])).toEqual([
-    ["pre_conditioning", ["Es Fortitude Nourish"]], ["during_treatment", []], ["post_treatment", ["Es Fortitude Recover"]],
-  ]);
+  const during = matchedReportPacket(definition, {
+    ...assessment, treatmentStatusId: "treatment_status_under_treatment", treatmentTypeIds: [chemotherapy],
+  }, "moderate", date, [], "approved_niq");
+  expect(during.carePlan.products.plans[0]).toMatchObject({ stage: "during_treatment", items: [
+    { productName: "Es-Invigour", quantityPerDay: 2, timesPerDay: 2 },
+  ] });
+  expect(during.carePlan.products.plans[0]?.duration).toBe("At least 90 days during treatment");
+  for (const { approvedSections } of [packet, during]) {
+    expect(approvedSections?.productPhaseMap?.commonProducts).toEqual(["Es-Invigour"]);
+    expect(approvedSections?.productPhaseMap?.phases.map(phase => [phase.stage, phase.products, "hideCurrentMarker" in phase])).toEqual([
+      ["pre_conditioning", ["Es Fortitude Nourish"], false],
+      ["during_treatment", ["Es Fortitude Protect"], true],
+      ["post_treatment", ["Es Fortitude Recover"], false],
+    ]);
+    expect(approvedSections?.productPhaseMap?.phases[1]).not.toHaveProperty("duration");
+  }
+});
+
+test("surgical phase maps only add Liss WH when it is in the matched prescription", () => {
+  const { definition, facts } = fixture();
+  const assessment = { ...facts, cancerTypeId: "cancer_1", surgicalStatusId: "cancer_surgical_status_done", surgeryDate: date };
+  const packet = (dietPreferenceId: "vegetarian" | "non_vegetarian") =>
+    matchedReportPacket(definition, { ...assessment, dietPreferenceId }, "moderate", date, [], "approved_niq");
+  const vegetarian = packet("vegetarian");
+  expect(vegetarian.carePlan.products.plans[0]).toMatchObject({ stage: "surgical", items: [
+    { productName: "Es-Invigour", quantityPerDay: 2 },
+  ] });
+  const nonVegetarian = packet("non_vegetarian");
+  expect(nonVegetarian.carePlan.products.plans[0]).toMatchObject({ stage: "surgical", items: [{ productName: "Liss WH", quantityPerDay: 2 }] });
+  const treatmentMap = {
+    commonProducts: ["Es-Invigour"], phases: [
+      { stage: "pre_conditioning", products: ["Es Fortitude Nourish"] },
+      { stage: "during_treatment", products: ["Es Fortitude Protect"] },
+      { stage: "post_treatment", products: ["Es Fortitude Recover"] },
+    ],
+  };
+  expect(vegetarian.approvedSections?.productPhaseMap).toMatchObject(treatmentMap);
+  expect(vegetarian.approvedSections?.productPhaseMap).not.toHaveProperty("surgicalProduct");
+  expect(nonVegetarian.approvedSections?.productPhaseMap).toMatchObject({ ...treatmentMap, surgicalProduct: "Liss WH" });
+  expect(vegetarian.carePlan.products.plans[0]?.duration).toBe(nonVegetarian.carePlan.products.plans[0]?.duration);
 });
 
 test("the approved report passes through saved supplement wording and blank calcium fields", () => {
